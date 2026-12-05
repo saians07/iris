@@ -6,7 +6,8 @@ edition = "2024"
 [dependencies]
 argus = { git = "https://github.com/saians07/argus.git", version = "0.1.0", features = ["log"] }
 chrono = "0.4.45"
+dotenvy = "0.15.7"
 secrecy = "0.10.3"
-sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "uuid", "chrono"] }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "uuid", "chrono", "sqlx-toml"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 uuid = { version = "1.29.3", features = ["serde"] }

@@ -1,0 +1,3 @@
+[migrate]
+create-schemas = ["application"]
+table-name = "application._iris_migration"

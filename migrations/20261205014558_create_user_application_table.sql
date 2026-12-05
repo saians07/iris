@@ -1,0 +1,15 @@
+-- Add migration script here
+CREATE SCHEMA IF NOT EXISTS application;
+CREATE TABLE application.users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email TEXT NOT NULL,
+    fullname TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at TIMESTAMPTZ,
+    password_hash TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    email_verified_at TIMESTAMPTZ
+);
+
+CREATE UNIQUE INDEX users_email_lower_key ON application.users(lower(email));

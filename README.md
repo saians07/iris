@@ -1,5 +1,7 @@
 # IRIS
 
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
+
 A private database communication layer written in Rust. Currently supports PostgreSQL only.
 
 ## Overview
@@ -112,3 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `uuid`    | UUID generation                      |
 | `chrono`  | Timestamp handling                   |
 | `argus`   | Structured logging & error types     |
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

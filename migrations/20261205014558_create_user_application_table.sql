@@ -1,7 +1,7 @@
 -- Add migration script here
 CREATE SCHEMA IF NOT EXISTS application;
 CREATE TABLE application.users (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     email TEXT NOT NULL,
     fullname TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),

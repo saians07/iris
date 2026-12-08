@@ -5,4 +5,4 @@ CREATE TABLE application.currencies (
     code VARCHAR(9) NOT NULL
 );
 
-CREATE UNIQUE INDEX currency_code_name_lower ON application.currencies (code, names);
+CREATE UNIQUE INDEX currency_code_name_lower ON application.currencies (code, name);

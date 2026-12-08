@@ -4,7 +4,9 @@ CREATE TABLE application.trading_pair_configs (
     exchange_id BIGINT REFERENCES application.exchanges(id) ON DELETE CASCADE,
     pair_id BIGINT REFERENCES application.pairs(id) ON DELETE CASCADE,
     max_amount NUMERIC(19,4) NOT NULL DEFAULT 0,
-    max_drawdown FLOAT64 NOT NULL DEFAULT 0.12
+    max_drawdown FLOAT64 NOT NULL DEFAULT 0.05,
+    daily_lost_overall FLOAT64 NOT NULL DEFAULT 0.02,
+    max_order NUMERIC(19, 4) NOT NULL DEFAULT 0
 );
 
 CREATE INDEX trading_config_exchange ON application.trading_pair_configs (exchange_id);

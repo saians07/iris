@@ -8,6 +8,6 @@ argus = { git = "https://github.com/saians07/argus.git", version = "0.1.0", feat
 async-trait = "0.1.92"
 chrono = "0.4.45"
 dotenvy = "0.15.7"
-sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "uuid", "chrono", "sqlx-toml"] }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls", "postgres", "sqlite", "macros", "migrate", "uuid", "chrono", "sqlx-toml"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 uuid = { version = "1.29.3", features = ["serde"] }

@@ -1,12 +1,17 @@
 use argus::errors::error::ArgusErr;
 use chrono::{DateTime, Utc};
+use sea_query::{
+    Alias, Expr, ExprTrait, Iden, PostgresQueryBuilder, Query, SqliteQueryBuilder, enum_def,
+};
+use sea_query_sqlx::{SqlxBinder, SqlxValues};
 use sqlx::PgPool;
 
 use crate::{
-    core::enums::Pool,
+    core::{enums::Pool, helper::fetch_optional},
     domain::dtos::users::{CreateUser, UpdateUser},
 };
 
+#[enum_def]
 #[derive(Debug, sqlx::FromRow)]
 pub struct User {
     pub id: i64,
@@ -25,18 +30,25 @@ pub struct Users<'a> {
 }
 
 impl Users<'_> {
-    pub async fn find_by_id(pool: &PgPool, id: i64) -> Result<Option<User>, ArgusErr> {
-        sqlx::query_as!(
-            User,
-            "SELECT * FROM application.users WHERE id = $1 and deleted_at IS NULL",
-            id
-        )
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| ArgusErr::operation("Failed to fetch users", e))
+    pub async fn find_by_id(&self, id: i64) -> Result<Option<User>, ArgusErr> {
+        let q = Query::select()
+            .expr(Expr::cust("*"))
+            .from(Alias::new("users"))
+            .and_where(Expr::col(UserIden::Id).eq(id))
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .to_owned();
+
+        fetch_optional(&q, self.pool).await
     }
     pub async fn find_by_email(&self, email: &str) -> Result<Option<User>, ArgusErr> {
-        unimplemented!()
+        let query = Query::select()
+            .expr(Expr::cust("*"))
+            .from(Alias::new("users"))
+            .and_where(Expr::col(UserIden::Email).eq(email))
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .to_owned();
+
+        fetch_optional(&query, self.pool).await
     }
     pub async fn create(&self, data: CreateUser) -> Result<User, ArgusErr> {
         unimplemented!()

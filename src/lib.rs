@@ -94,15 +94,3 @@ pub async fn run_migrations_postgres(pool: &PgPool) -> Result<(), ArgusErr> {
 }
 
 impl<'a> Users<'a> {}
-
-impl FromStr for Backend {
-    type Err = ArgusErr;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "Postgres" => Ok(Backend::Postgres),
-            _ => Err(ArgusErr::operation_ori(
-                "This backend is not supported yet!",
-            )),
-        }
-    }
-}

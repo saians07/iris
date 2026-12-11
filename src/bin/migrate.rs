@@ -16,6 +16,8 @@ async fn main() -> Result<(), ArgusErr> {
             print!("Migration done.");
             Ok(())
         }
-        Backend::SQLite => Ok(()),
+        Backend::SQLite => {
+            unimplemented!()
+        }
     }
 }

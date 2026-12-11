@@ -1,5 +1,5 @@
 -- Add migration script here
 CREATE TABLE application.permissions (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     action TEXT NOT NULL UNIQUE
 )

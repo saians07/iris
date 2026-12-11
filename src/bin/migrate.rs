@@ -1,5 +1,5 @@
 use argus::errors::error::ArgusErr;
-use iris::Backend;
+use iris::core::enums::Backend;
 
 #[tokio::main]
 async fn main() -> Result<(), ArgusErr> {
@@ -9,12 +9,15 @@ async fn main() -> Result<(), ArgusErr> {
         .parse()?;
     match backend {
         Backend::Postgres => {
-            let pool = iris::connect_postgres().await?;
-            iris::run_migrations_postgres(&pool).await?;
+            let post = iris::Iris::connect(Backend::Postgres).await?;
+            post.run_migrations().await?;
 
             argus::log_info!("Migration done.");
             print!("Migration done.");
             Ok(())
+        }
+        Backend::SQLite => {
+            unimplemented!()
         }
     }
 }

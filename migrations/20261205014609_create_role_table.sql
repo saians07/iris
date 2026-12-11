@@ -1,5 +1,5 @@
 -- Add migration script here
 CREATE TABLE application.roles (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name TEXT NOT NULL UNIQUE
 )

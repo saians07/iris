@@ -12,10 +12,7 @@ use sqlx::{
 
 pub use sqlx::migrate::MigrateError;
 
-use crate::{
-    core::enums::{Backend, Pool},
-    domain::entities::users::Users,
-};
+use crate::{core::database::Pool, core::enums::Backend, domain::entities::users::Users};
 
 pub struct Iris {
     pool: Pool,

@@ -1,13 +1,9 @@
 use argus::errors::error::ArgusErr;
 use chrono::{DateTime, Utc};
-use sea_query::{
-    Alias, Expr, ExprTrait, Iden, PostgresQueryBuilder, Query, SqliteQueryBuilder, enum_def,
-};
-use sea_query_sqlx::{SqlxBinder, SqlxValues};
-use sqlx::PgPool;
+use sea_query::{Alias, Expr, ExprTrait, Query, enum_def};
 
 use crate::{
-    core::{enums::Pool, helper::fetch_optional},
+    core::database::Pool,
     domain::dtos::users::{CreateUser, UpdateUser},
 };
 
@@ -31,14 +27,14 @@ pub struct Users<'a> {
 
 impl Users<'_> {
     pub async fn find_by_id(&self, id: i64) -> Result<Option<User>, ArgusErr> {
-        let q = Query::select()
+        let query = Query::select()
             .expr(Expr::cust("*"))
             .from(Alias::new("users"))
             .and_where(Expr::col(UserIden::Id).eq(id))
             .and_where(Expr::col(UserIden::DeletedAt).is_null())
             .to_owned();
 
-        fetch_optional(&q, self.pool).await
+        self.pool.fetch_optional(&query).await
     }
     pub async fn find_by_email(&self, email: &str) -> Result<Option<User>, ArgusErr> {
         let query = Query::select()
@@ -48,7 +44,7 @@ impl Users<'_> {
             .and_where(Expr::col(UserIden::DeletedAt).is_null())
             .to_owned();
 
-        fetch_optional(&query, self.pool).await
+        self.pool.fetch_optional(&query).await
     }
     pub async fn create(&self, data: CreateUser) -> Result<User, ArgusErr> {
         unimplemented!()
@@ -56,7 +52,38 @@ impl Users<'_> {
     pub async fn update(&self, id: i64, data: UpdateUser) -> Result<User, ArgusErr> {
         unimplemented!()
     }
-    pub async fn delete(&self, id: i64) -> Result<(), ArgusErr> {
-        unimplemented!()
+    pub async fn delete(&self, id: i64) -> Result<User, ArgusErr> {
+        let now = Utc::now();
+
+        let soft_delete = Query::update()
+            .table(Alias::new("users"))
+            .value(UserIden::DeletedAt, now)
+            .value(UserIden::UpdatedAt, now)
+            .and_where(Expr::col(UserIden::Id).eq(id))
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .returning_all()
+            .to_owned();
+
+        // let audit = Query::insert()
+        //     .into_table(Alias::new("audit_log"))
+        //     .columns([
+        //         Alias::new("actor"),
+        //         Alias::new("action"),
+        //         Alias::new("ref_id"),
+        //         Alias::new("at"),
+        //     ])
+        //     .values_panic([actor.into(), "user.delete".into(), id.into(), now.into()])
+        //     .to_owned();
+
+        let mut tx = self.pool.begin().await?;
+
+        let user: User = tx
+            .fetch_optional(&soft_delete)
+            .await?
+            .ok_or(ArgusErr::NOTFOUND)?;
+
+        tx.commit().await?;
+
+        Ok(user)
     }
 }

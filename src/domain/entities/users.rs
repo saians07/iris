@@ -67,10 +67,10 @@ impl Users<'_> {
         let audit = Query::insert()
             .into_table(Alias::new("audit_log"))
             .columns([
-                Alias::new("actor"),
+                Alias::new("actor_id"),
                 Alias::new("event"),
                 Alias::new("ref_id"),
-                Alias::new("at"),
+                Alias::new("created_at"),
             ])
             .values_panic([actor.into(), "user.delete".into(), id.into(), now.into()])
             .to_owned();

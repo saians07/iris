@@ -73,7 +73,7 @@ impl Users<'_> {
         let user: User = tx.fetch_one(&q).await?;
 
         let audit = Query::insert()
-            .into_table(Alias::new("audit_log"))
+            .into_table(Alias::new("audit_logs"))
             .columns([
                 Alias::new("actor_id"),
                 Alias::new("event"),
@@ -94,8 +94,40 @@ impl Users<'_> {
 
         Ok(user)
     }
-    pub async fn update(&self, id: i64, data: UpdateUser) -> Result<User, ArgusErr> {
-        unimplemented!()
+    pub async fn update(&self, id: i64, data: UpdateUser, actor: i64) -> Result<User, ArgusErr> {
+        let now = Utc::now();
+
+        let mut query = Query::update();
+        query
+            .table(Alias::new("users"))
+            .value(UserIden::UpdatedAt, now)
+            .and_where(Expr::col(UserIden::Id).eq(id))
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .returning_all();
+        if let Some(fullname) = data.fullname {
+            query.value(UserIden::Fullname, fullname);
+        }
+        if let Some(active) = data.is_active {
+            query.value(UserIden::IsActive, active);
+        }
+        let audit = Query::insert()
+            .into_table(Alias::new("audit_logs"))
+            .columns([
+                Alias::new("actor_id"),
+                Alias::new("event"),
+                Alias::new("ref_id"),
+                Alias::new("created_at"),
+            ])
+            .values_panic([actor.into(), "user.update".into(), id.into(), now.into()])
+            .to_owned();
+
+        let mut tx = self.pool.begin().await?;
+
+        let updated: User = tx.fetch_one(&query).await?;
+        tx.execute(&audit).await?;
+        tx.commit().await?;
+
+        Ok(updated)
     }
     pub async fn delete(&self, id: i64, actor: i64) -> Result<User, ArgusErr> {
         let now = Utc::now();
@@ -110,7 +142,7 @@ impl Users<'_> {
             .to_owned();
 
         let audit = Query::insert()
-            .into_table(Alias::new("audit_log"))
+            .into_table(Alias::new("audit_logs"))
             .columns([
                 Alias::new("actor_id"),
                 Alias::new("event"),

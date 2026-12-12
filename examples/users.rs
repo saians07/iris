@@ -58,6 +58,7 @@ async fn main() -> Result<(), ArgusErr> {
                 fullname: Some("Budi Santoso Wijaya".to_string()),
                 is_active: None,
             },
+            1,
         )
         .await?;
 

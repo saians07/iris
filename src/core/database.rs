@@ -68,36 +68,36 @@ macro_rules! impl_sql_func {
             }
 
             pub(crate) async fn fetch_all<S, T>(& $($m)? self, query: &S) -> Result<Vec<T>, ArgusErr>
-                        where
-                            S: SqlxBinder,
-                            T: for<'r> FromRow<'r, PgRow> + for<'r> FromRow<'r, SqliteRow> + Send + Unpin,
-                        {
-                            match self {
-                                $E::Postgres($x) => {
-                                    let (sql, args) = query.build_sqlx(PostgresQueryBuilder);
-                                    sqlx::query_as_with::<_, T, _>(AssertSqlSafe(sql), args).fetch_all($ex).await
-                                }
-                                $E::SQLite($x) => {
-                                    let (sql, args) = query.build_sqlx(SqliteQueryBuilder);
-                                    sqlx::query_as_with::<_, T, _>(AssertSqlSafe(sql), args).fetch_all($ex).await
-                                }
-                            }
-                            .map_err(map_db_error)
-                        }
+            where
+                S: SqlxBinder,
+                T: for<'r> FromRow<'r, PgRow> + for<'r> FromRow<'r, SqliteRow> + Send + Unpin,
+            {
+                match self {
+                    $E::Postgres($x) => {
+                        let (sql, args) = query.build_sqlx(PostgresQueryBuilder);
+                        sqlx::query_as_with::<_, T, _>(AssertSqlSafe(sql), args).fetch_all($ex).await
+                    }
+                    $E::SQLite($x) => {
+                        let (sql, args) = query.build_sqlx(SqliteQueryBuilder);
+                        sqlx::query_as_with::<_, T, _>(AssertSqlSafe(sql), args).fetch_all($ex).await
+                    }
+                }
+                .map_err(map_db_error)
+            }
 
-                        pub(crate) async fn execute<S: SqlxBinder>(& $($m)? self, query: &S) -> Result<u64, ArgusErr> {
-                            match self {
-                                $E::Postgres($x) => {
-                                    let (sql, args) = query.build_sqlx(PostgresQueryBuilder);
-                                    sqlx::query_with(AssertSqlSafe(sql), args).execute($ex).await.map(|r| r.rows_affected())
-                                }
-                                $E::SQLite($x) => {
-                                    let (sql, args) = query.build_sqlx(SqliteQueryBuilder);
-                                    sqlx::query_with(AssertSqlSafe(sql), args).execute($ex).await.map(|r| r.rows_affected())
-                                }
-                            }
-                            .map_err(map_db_error)
-                        }
+            pub(crate) async fn execute<S: SqlxBinder>(& $($m)? self, query: &S) -> Result<u64, ArgusErr> {
+                match self {
+                    $E::Postgres($x) => {
+                        let (sql, args) = query.build_sqlx(PostgresQueryBuilder);
+                        sqlx::query_with(AssertSqlSafe(sql), args).execute($ex).await.map(|r| r.rows_affected())
+                    }
+                    $E::SQLite($x) => {
+                        let (sql, args) = query.build_sqlx(SqliteQueryBuilder);
+                        sqlx::query_with(AssertSqlSafe(sql), args).execute($ex).await.map(|r| r.rows_affected())
+                    }
+                }
+                .map_err(map_db_error)
+            }
         }
     };
 }

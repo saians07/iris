@@ -28,11 +28,14 @@ async fn main() -> Result<(), ArgusErr> {
 
     // --- Create ---
     let new_user = users
-        .create(CreateUser {
-            email: "budi@example.com".to_string(),
-            fullname: "Budi Santoso".to_string(),
-            password_hash: "$argon2id$...".to_string(), // hash dari password asli
-        })
+        .create(
+            CreateUser {
+                email: "budi@example.com".to_string(),
+                fullname: "Budi Santoso".to_string(),
+                password_hash: "$argon2id$...".to_string(), // hash dari password asli
+            },
+            1,
+        )
         .await?;
 
     argus::log_info!("User dibuat: {} (id={})", new_user.fullname, new_user.id);
@@ -55,13 +58,14 @@ async fn main() -> Result<(), ArgusErr> {
                 fullname: Some("Budi Santoso Wijaya".to_string()),
                 is_active: None,
             },
+            1,
         )
         .await?;
 
     argus::log_info!("Nama diperbarui: {}", updated.fullname);
 
     // --- Soft delete ---
-    let deleted = users.delete(new_user.id).await?;
+    let deleted = users.delete(new_user.id, 1).await?;
     argus::log_info!("User dihapus: id={}", deleted.id);
 
     Ok(())

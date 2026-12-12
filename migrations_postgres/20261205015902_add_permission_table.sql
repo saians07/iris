@@ -7,4 +7,4 @@ CREATE TABLE application.permissions (
     deleted_at TIMESTAMPTZ
 );
 
-CREATE UNIQUE INDEX application_action_lower ON application.action (lower(action));
+CREATE UNIQUE INDEX application_action_lower ON application.permissions (lower(action));

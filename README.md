@@ -84,48 +84,6 @@ cargo run --bin migrate
 
 Reads `database_backend` from the environment, connects to the configured database, and runs all pending migrations from `./migrations`. Safe to run repeatedly — only unapplied migrations are executed.
 
-## Schema
-
-The `application` schema contains:
-
-```sql
-CREATE TABLE application.users (
-    id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    email            TEXT        NOT NULL,
-    fullname         TEXT        NOT NULL,
-    password_hash    TEXT        NOT NULL,
-    is_active        BOOLEAN     NOT NULL DEFAULT true,
-    email_verified_at TIMESTAMPTZ,
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    deleted_at       TIMESTAMPTZ
-);
-
-CREATE TABLE application.roles (
-    id   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE
-);
-
-CREATE TABLE application.permissions (
-    id     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    action TEXT NOT NULL UNIQUE
-);
-
-CREATE TABLE application.role_permissions (
-    role_id       BIGINT REFERENCES application.roles(id) ON DELETE CASCADE,
-    permission_id BIGINT REFERENCES application.permissions(id) ON DELETE CASCADE,
-    PRIMARY KEY (role_id, permission_id)
-);
-
-CREATE TABLE application.user_roles (
-    user_id BIGINT REFERENCES application.users(id) ON DELETE CASCADE,
-    role_id BIGINT REFERENCES application.roles(id) ON DELETE CASCADE,
-    PRIMARY KEY (user_id, role_id)
-);
-```
-
-Email uniqueness is enforced case-insensitively. User deletion is a soft delete via `deleted_at`.
-
 ## Usage
 
 ### Connect & Migrate

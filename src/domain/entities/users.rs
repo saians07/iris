@@ -47,7 +47,52 @@ impl Users<'_> {
         self.pool.fetch_optional(&query).await
     }
     pub async fn create(&self, data: CreateUser, actor: i64) -> Result<User, ArgusErr> {
-        unimplemented!()
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+
+        let q = Query::insert()
+            .into_table(Alias::new("users"))
+            .columns([
+                UserIden::Email,
+                UserIden::Fullname,
+                UserIden::PasswordHash,
+                UserIden::IsActive,
+                UserIden::CreatedAt,
+                UserIden::UpdatedAt,
+            ])
+            .values_panic([
+                data.email.into(),
+                data.fullname.into(),
+                data.password_hash.into(),
+                true.into(),
+                now.into(),
+                now.into(),
+            ])
+            .returning_all()
+            .to_owned();
+        let user: User = tx.fetch_one(&q).await?;
+
+        let audit = Query::insert()
+            .into_table(Alias::new("audit_log"))
+            .columns([
+                Alias::new("actor_id"),
+                Alias::new("event"),
+                Alias::new("ref_id"),
+                Alias::new("created_at"),
+            ])
+            .values_panic([
+                actor.into(),
+                "user.create".into(),
+                user.id.into(),
+                now.into(),
+            ])
+            .to_owned();
+
+        tx.execute(&audit).await?;
+
+        tx.commit().await?;
+
+        Ok(user)
     }
     pub async fn update(&self, id: i64, data: UpdateUser) -> Result<User, ArgusErr> {
         unimplemented!()

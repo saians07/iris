@@ -1,7 +1,7 @@
 pub mod core;
 pub mod domain;
 
-use std::{env::var as get_var, str::FromStr};
+use std::env::var as get_var;
 
 use argus::errors::error::ArgusErr;
 use sqlx::{
@@ -31,8 +31,8 @@ impl Iris {
 
     pub async fn run_migrations(&self) -> Result<(), ArgusErr> {
         match &self.pool {
-            Pool::Postgres(pg) => sqlx::migrate!("./migrations").run(pg).await,
-            Pool::SQLite(sqlite) => sqlx::migrate!("./migrations").run(sqlite).await,
+            Pool::Postgres(pg) => sqlx::migrate!("./migrations_postgres").run(pg).await,
+            Pool::SQLite(sqlite) => sqlx::migrate!("./migrations_sqlite").run(sqlite).await,
         }
         .map_err(|e| ArgusErr::operation("Failed to migrate the database.", e))
     }
@@ -87,7 +87,14 @@ async fn connect_sqlite() -> Result<SqlitePool, ArgusErr> {
 }
 
 pub async fn run_migrations_postgres(pool: &PgPool) -> Result<(), ArgusErr> {
-    sqlx::migrate!("./migrations")
+    sqlx::migrate!("./migrations_postgres")
+        .run(pool)
+        .await
+        .map_err(|e| ArgusErr::operation("Failed to migrate the data!", e))
+}
+
+pub async fn run_migrations_sqlite(pool: &SqlitePool) -> Result<(), ArgusErr> {
+    sqlx::migrate!("./migrations_sqlite")
         .run(pool)
         .await
         .map_err(|e| ArgusErr::operation("Failed to migrate the data!", e))

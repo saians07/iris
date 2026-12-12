@@ -5,6 +5,6 @@ CREATE TABLE application.roles (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at TIMESTAMPTZ
-)
+);
 
 CREATE UNIQUE INDEX name_lower_key on application.roles(name) -- one role one name

@@ -271,10 +271,7 @@ Rilis pertama dinyatakan siap apabila seluruh kondisi berikut terpenuhi:
 
 | ID | Pertanyaan | Status |
 |---|---|---|
-| PQ-01 | Bagaimana idempotency key didefinisikan untuk operasi selain pembuatan data baru — per operasi atau per sesi? | per operasi |
-| PQ-02 | Apakah jejak audit perlu bisa di-query oleh aplikasi pemanggil lewat Iris, atau cukup bisa dilihat langsung oleh pemilik di database? | Boleh diquery |
-| PQ-03 | Apakah konfigurasi cukup berbentuk key-value flat, atau perlu dikelompokkan per domain aplikasi? | Terbuka |
-| PQ-04 | Apakah backup perlu mendukung pemulihan ke titik waktu tertentu, atau cukup snapshot berkala? | Snapshot berkala |
+
 
 ---
 

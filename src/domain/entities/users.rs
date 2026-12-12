@@ -46,13 +46,13 @@ impl Users<'_> {
 
         self.pool.fetch_optional(&query).await
     }
-    pub async fn create(&self, data: CreateUser) -> Result<User, ArgusErr> {
+    pub async fn create(&self, data: CreateUser, actor: i64) -> Result<User, ArgusErr> {
         unimplemented!()
     }
     pub async fn update(&self, id: i64, data: UpdateUser) -> Result<User, ArgusErr> {
         unimplemented!()
     }
-    pub async fn delete(&self, id: i64) -> Result<User, ArgusErr> {
+    pub async fn delete(&self, id: i64, actor: i64) -> Result<User, ArgusErr> {
         let now = Utc::now();
 
         let soft_delete = Query::update()
@@ -64,16 +64,16 @@ impl Users<'_> {
             .returning_all()
             .to_owned();
 
-        // let audit = Query::insert()
-        //     .into_table(Alias::new("audit_log"))
-        //     .columns([
-        //         Alias::new("actor"),
-        //         Alias::new("action"),
-        //         Alias::new("ref_id"),
-        //         Alias::new("at"),
-        //     ])
-        //     .values_panic([actor.into(), "user.delete".into(), id.into(), now.into()])
-        //     .to_owned();
+        let audit = Query::insert()
+            .into_table(Alias::new("audit_log"))
+            .columns([
+                Alias::new("actor"),
+                Alias::new("event"),
+                Alias::new("ref_id"),
+                Alias::new("at"),
+            ])
+            .values_panic([actor.into(), "user.delete".into(), id.into(), now.into()])
+            .to_owned();
 
         let mut tx = self.pool.begin().await?;
 
@@ -81,6 +81,8 @@ impl Users<'_> {
             .fetch_optional(&soft_delete)
             .await?
             .ok_or(ArgusErr::NOTFOUND)?;
+
+        tx.execute(&audit).await?;
 
         tx.commit().await?;
 

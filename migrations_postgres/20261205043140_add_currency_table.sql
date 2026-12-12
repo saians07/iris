@@ -5,7 +5,7 @@ CREATE TABLE application.currencies (
     code VARCHAR(9) NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    deleted_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ
 );
 
 CREATE UNIQUE INDEX currency_code_name_lower ON application.currencies (code, name);

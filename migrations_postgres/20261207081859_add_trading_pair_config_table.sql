@@ -10,7 +10,7 @@ CREATE TABLE application.trading_pair_configs (
     precision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    deleted_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ
 );
 
 CREATE INDEX trading_config_exchange ON application.trading_pair_configs (exchange_id);

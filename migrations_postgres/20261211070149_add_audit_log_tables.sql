@@ -4,5 +4,5 @@ CREATE TABLE application.audit_logs (
     event VARCHAR(526) NOT NULL,
     ref_id BIGINT NOT NULL,
     actor_id BIGINT REFERENCES application.users(id),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )

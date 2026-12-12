@@ -122,4 +122,12 @@ impl Tx {
         }
         .map_err(map_db_error)
     }
+
+    pub(crate) async fn rollback(self) -> Result<(), ArgusErr> {
+        match self {
+            Tx::Postgres(tx) => tx.rollback().await,
+            Tx::SQLite(tx) => tx.rollback().await,
+        }
+        .map_err(map_db_error)
+    }
 }

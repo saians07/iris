@@ -20,3 +20,35 @@ impl FromStr for Backend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_parses_postgres() {
+        assert!(matches!(Backend::from_str("Postgres").unwrap(), Backend::Postgres));
+    }
+
+    #[test]
+    fn backend_parses_sqlite() {
+        assert!(matches!(Backend::from_str("SQLite").unwrap(), Backend::SQLite));
+    }
+
+    #[test]
+    fn backend_rejects_unknown_string() {
+        assert!(Backend::from_str("mysql").is_err());
+    }
+
+    #[test]
+    fn backend_parsing_is_case_sensitive() {
+        assert!(Backend::from_str("postgres").is_err());
+        assert!(Backend::from_str("sqlite").is_err());
+        assert!(Backend::from_str("POSTGRES").is_err());
+    }
+
+    #[test]
+    fn backend_rejects_empty_string() {
+        assert!(Backend::from_str("").is_err());
+    }
+}

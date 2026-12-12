@@ -166,3 +166,284 @@ impl Users<'_> {
         Ok(user)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        core::database::Pool,
+        domain::dtos::users::{CreateUser, UpdateUser},
+    };
+    use argus::errors::error::ArgusErr;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    // sqlx::test menyediakan PgPoolOptions + PgConnectOptions agar pool dapat
+    // dikustomisasi. search_path di-inject via startup parameter sehingga berlaku
+    // untuk SEMUA koneksi dalam pool, bukan hanya satu sesi.
+    async fn make_pool(opts: PgPoolOptions, conn: PgConnectOptions) -> sqlx::PgPool {
+        opts.connect_with(conn.options([("search_path", "application, public")]))
+            .await
+            .unwrap()
+    }
+
+    // Menyisipkan user aktor tanpa melalui entity layer untuk memenuhi FK di audit_logs.
+    async fn seed_actor(pg: &sqlx::PgPool) -> i64 {
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO users (email, fullname, password_hash, created_at, updated_at) \
+             VALUES ('__actor@test.internal', 'Actor', 'hash', now(), now()) RETURNING id",
+        )
+        .fetch_one(pg)
+        .await
+        .expect("Failed to seed actor user")
+    }
+
+    // ── Integration: Users::create ──────────────────────────────────────────
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn create_user_returns_created_user(opts: PgPoolOptions, conn: PgConnectOptions) {
+        let pg = make_pool(opts, conn).await;
+        let actor = seed_actor(&pg).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let user = users
+            .create(
+                CreateUser {
+                    email: "alice@test.com".to_string(),
+                    fullname: "Alice".to_string(),
+                    password_hash: "hash".to_string(),
+                },
+                actor,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(user.email, "alice@test.com");
+        assert_eq!(user.fullname, "Alice");
+        assert!(user.is_active);
+        assert!(user.deleted_at.is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn create_duplicate_email_returns_already_exists_error(
+        opts: PgPoolOptions,
+        conn: PgConnectOptions,
+    ) {
+        let pg = make_pool(opts, conn).await;
+        let actor = seed_actor(&pg).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let make_data = || CreateUser {
+            email: "dup@test.com".to_string(),
+            fullname: "Dup".to_string(),
+            password_hash: "hash".to_string(),
+        };
+
+        users.create(make_data(), actor).await.unwrap();
+        let err = users.create(make_data(), actor).await.unwrap_err();
+
+        assert!(matches!(err, ArgusErr::Operation { .. }));
+        assert!(err.to_string().contains("Data sudah ada"));
+    }
+
+    // ── Integration: Users::find_by_id ─────────────────────────────────────
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn find_by_id_returns_matching_user(opts: PgPoolOptions, conn: PgConnectOptions) {
+        let pg = make_pool(opts, conn).await;
+        let actor = seed_actor(&pg).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let created = users
+            .create(
+                CreateUser {
+                    email: "bob@test.com".to_string(),
+                    fullname: "Bob".to_string(),
+                    password_hash: "hash".to_string(),
+                },
+                actor,
+            )
+            .await
+            .unwrap();
+
+        let found = users.find_by_id(created.id).await.unwrap();
+        assert!(found.is_some());
+        assert_eq!(found.unwrap().id, created.id);
+    }
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn find_by_id_returns_none_for_nonexistent_id(opts: PgPoolOptions, conn: PgConnectOptions) {
+        let pg = make_pool(opts, conn).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let result = users.find_by_id(99999).await.unwrap();
+        assert!(result.is_none());
+    }
+
+    // ── Integration: Users::find_by_email ──────────────────────────────────
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn find_by_email_returns_matching_user(opts: PgPoolOptions, conn: PgConnectOptions) {
+        let pg = make_pool(opts, conn).await;
+        let actor = seed_actor(&pg).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        users
+            .create(
+                CreateUser {
+                    email: "carol@test.com".to_string(),
+                    fullname: "Carol".to_string(),
+                    password_hash: "hash".to_string(),
+                },
+                actor,
+            )
+            .await
+            .unwrap();
+
+        let found = users.find_by_email("carol@test.com").await.unwrap();
+        assert!(found.is_some());
+        assert_eq!(found.unwrap().email, "carol@test.com");
+    }
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn find_by_email_returns_none_for_nonexistent_email(
+        opts: PgPoolOptions,
+        conn: PgConnectOptions,
+    ) {
+        let pg = make_pool(opts, conn).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let result = users.find_by_email("nobody@test.com").await.unwrap();
+        assert!(result.is_none());
+    }
+
+    // ── Integration: Users::update ─────────────────────────────────────────
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn update_changes_specified_fields_only(opts: PgPoolOptions, conn: PgConnectOptions) {
+        let pg = make_pool(opts, conn).await;
+        let actor = seed_actor(&pg).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let user = users
+            .create(
+                CreateUser {
+                    email: "dave@test.com".to_string(),
+                    fullname: "Dave".to_string(),
+                    password_hash: "hash".to_string(),
+                },
+                actor,
+            )
+            .await
+            .unwrap();
+
+        let updated = users
+            .update(
+                user.id,
+                UpdateUser {
+                    fullname: Some("David".to_string()),
+                    is_active: None,
+                },
+                actor,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(updated.fullname, "David");
+        assert_eq!(updated.email, "dave@test.com");
+        assert!(updated.is_active);
+    }
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn update_nonexistent_user_returns_notfound(opts: PgPoolOptions, conn: PgConnectOptions) {
+        let pg = make_pool(opts, conn).await;
+        let actor = seed_actor(&pg).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let err = users
+            .update(
+                99999,
+                UpdateUser {
+                    fullname: Some("Ghost".to_string()),
+                    is_active: None,
+                },
+                actor,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ArgusErr::NOTFOUND));
+    }
+
+    // ── Integration: Users::delete ─────────────────────────────────────────
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn delete_sets_deleted_at_on_user(opts: PgPoolOptions, conn: PgConnectOptions) {
+        let pg = make_pool(opts, conn).await;
+        let actor = seed_actor(&pg).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let user = users
+            .create(
+                CreateUser {
+                    email: "eve@test.com".to_string(),
+                    fullname: "Eve".to_string(),
+                    password_hash: "hash".to_string(),
+                },
+                actor,
+            )
+            .await
+            .unwrap();
+
+        let deleted = users.delete(user.id, actor).await.unwrap();
+        assert!(deleted.deleted_at.is_some());
+    }
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn deleted_user_not_returned_by_find(opts: PgPoolOptions, conn: PgConnectOptions) {
+        let pg = make_pool(opts, conn).await;
+        let actor = seed_actor(&pg).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let user = users
+            .create(
+                CreateUser {
+                    email: "frank@test.com".to_string(),
+                    fullname: "Frank".to_string(),
+                    password_hash: "hash".to_string(),
+                },
+                actor,
+            )
+            .await
+            .unwrap();
+
+        users.delete(user.id, actor).await.unwrap();
+
+        assert!(users.find_by_id(user.id).await.unwrap().is_none());
+        assert!(users
+            .find_by_email("frank@test.com")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations_postgres")]
+    async fn delete_nonexistent_user_returns_notfound(opts: PgPoolOptions, conn: PgConnectOptions) {
+        let pg = make_pool(opts, conn).await;
+        let actor = seed_actor(&pg).await;
+        let pool = Pool::Postgres(pg);
+        let users = Users { pool: &pool };
+
+        let err = users.delete(99999, actor).await.unwrap_err();
+        assert!(matches!(err, ArgusErr::NOTFOUND));
+    }
+}

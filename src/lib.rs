@@ -63,7 +63,8 @@ async fn connect_postgres() -> Result<PgPool, ArgusErr> {
         )
         .username(&username)
         .password(&password)
-        .database(&database);
+        .database(&database)
+        .options([("search_path", "application, public")]);
 
     PgPoolOptions::new()
         .max_connections(5)

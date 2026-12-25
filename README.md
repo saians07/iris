@@ -142,7 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         is_active: None,
     }).await?;
 
-    // Soft delete
+    // Soft delete: sesi dicabut, email bisa didaftarkan lagi (untuk memblokir: is_active = false)
     users.delete(user.id).await?;
 
     Ok(())

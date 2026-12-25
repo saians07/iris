@@ -12,4 +12,5 @@ CREATE TABLE application.users (
     email_verified_at TIMESTAMPTZ
 );
 
-CREATE UNIQUE INDEX users_email_lower_key ON application.users(lower(email));
+-- Unik hanya untuk akun yang belum dihapus: email akun terhapus bisa didaftarkan lagi.
+CREATE UNIQUE INDEX users_email_lower_key ON application.users(lower(email)) WHERE deleted_at IS NULL;

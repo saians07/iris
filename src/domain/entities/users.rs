@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use sea_query::{Alias, Expr, ExprTrait, Func, Query, enum_def};
 
 use crate::{
-    core::database::Pool,
+    core::database::{Pool, Tx},
     domain::dtos::users::{CreateUser, UpdateUser},
 };
 
@@ -224,25 +224,15 @@ impl Users<'_> {
         // Menonaktifkan akun mencabut semua sesinya (tombstone family + semua token) dalam
         // transaksi yang sama, supaya reaktivasi tidak menghidupkan sesi lama.
         if data.is_active == Some(false) {
-            let fam = Query::update()
-                .table(Alias::new("refresh_families"))
-                .value(Alias::new("revoked_at"), now)
-                .and_where(Expr::col(Alias::new("user_id")).eq(id))
-                .and_where(Expr::col(Alias::new("revoked_at")).is_null())
-                .to_owned();
-            tx.execute(&fam).await?;
-            let toks = Query::update()
-                .table(Alias::new("refresh_tokens"))
-                .value(Alias::new("revoked_at"), now)
-                .and_where(Expr::col(Alias::new("user_id")).eq(id))
-                .and_where(Expr::col(Alias::new("revoked_at")).is_null())
-                .to_owned();
-            tx.execute(&toks).await?;
+            revoke_sessions(&mut tx, id, now).await?;
         }
         tx.commit().await?;
 
         Ok(updated)
     }
+    /// Soft delete: baris dan audit tetap ada, sesi dicabut, identitas SSO dilepas. Email-nya bisa
+    /// didaftarkan lagi sebagai akun BARU (id baru). Untuk memblokir seseorang, pakai
+    /// `update` dengan `is_active = false`, bukan `delete`.
     pub async fn delete(&self, id: i64, actor: Option<i64>) -> Result<User, ArgusErr> {
         let now = Utc::now();
 
@@ -280,10 +270,37 @@ impl Users<'_> {
 
         tx.execute(&audit).await?;
 
+        // Lepas identitas SSO supaya pemiliknya bisa membuat akun baru; akun lama tetap tersimpan.
+        let identities = Query::delete()
+            .from_table(Alias::new("user_identities"))
+            .and_where(Expr::col(Alias::new("user_id")).eq(id))
+            .to_owned();
+        tx.execute(&identities).await?;
+        revoke_sessions(&mut tx, id, now).await?;
+
         tx.commit().await?;
 
         Ok(user)
     }
+}
+
+/// Cabut semua sesi user (tombstone family + semua token) di dalam transaksi pemanggil.
+async fn revoke_sessions(tx: &mut Tx, id: i64, now: DateTime<Utc>) -> Result<(), ArgusErr> {
+    let fam = Query::update()
+        .table(Alias::new("refresh_families"))
+        .value(Alias::new("revoked_at"), now)
+        .and_where(Expr::col(Alias::new("user_id")).eq(id))
+        .and_where(Expr::col(Alias::new("revoked_at")).is_null())
+        .to_owned();
+    tx.execute(&fam).await?;
+    let toks = Query::update()
+        .table(Alias::new("refresh_tokens"))
+        .value(Alias::new("revoked_at"), now)
+        .and_where(Expr::col(Alias::new("user_id")).eq(id))
+        .and_where(Expr::col(Alias::new("revoked_at")).is_null())
+        .to_owned();
+    tx.execute(&toks).await?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -104,6 +104,23 @@ async fn hardening(pool: Pool) {
         .unwrap();
     assert!(!store.find("tb1").await.unwrap().unwrap().revoked);
 
+    // akun terhapus: tidak terbedakan dari email baru, dan pemiliknya bisa mendaftar lagi
+    let gone = repo.find_by_email("dup@corp.id").await.unwrap().unwrap();
+    store.store(gone.id, "fg", fam_exp, "tg1", exp).await.unwrap();
+    users.delete(gone.id, None).await.unwrap();
+    assert!(store.find("tg1").await.unwrap().unwrap().revoked);
+    assert!(matches!(
+        auth.register("Dup@corp.id", pw, "Dup").await.unwrap(),
+        Registration::Created { .. }
+    ));
+    assert_ne!(repo.find_by_email("dup@corp.id").await.unwrap().unwrap().id, gone.id);
+    assert!(repo.create("DUP@corp.id", "X", "h").await.is_err(), "tetap unik di antara akun aktif");
+    let sso = repo.create_with_identity("sso@corp.id", "S", "iss", "sub-s").await.unwrap();
+    users.delete(sso.id, None).await.unwrap();
+    assert!(repo.find_by_identity("iss", "sub-s").await.unwrap().is_none());
+    let again = repo.create_with_identity("sso@corp.id", "S", "iss", "sub-s").await.unwrap();
+    assert_ne!(again.id, sso.id);
+
     // Debug tidak membocorkan hash password / hash token
     let u = users.find_by_id(a.id).await.unwrap().unwrap();
     let dbg = format!("{:?}", users.find_by_id(b.id).await.unwrap().unwrap());

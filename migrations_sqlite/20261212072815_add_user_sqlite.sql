@@ -11,4 +11,5 @@ CREATE TABLE users (
     email_verified_at TEXT
 );
 
-CREATE UNIQUE INDEX users_email_lower_key ON users(lower(email));
+-- Unik hanya untuk akun yang belum dihapus: email akun terhapus bisa didaftarkan lagi.
+CREATE UNIQUE INDEX users_email_lower_key ON users(lower(email)) WHERE deleted_at IS NULL;

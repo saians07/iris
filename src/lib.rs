@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod core;
 pub mod domain;
 
@@ -12,7 +13,12 @@ use sqlx::{
 
 pub use sqlx::migrate::MigrateError;
 
-use crate::{core::database::Pool, core::enums::Backend, domain::entities::users::Users};
+use crate::{
+    auth::{IrisTokenStore, IrisUserRepository},
+    core::database::Pool,
+    core::enums::Backend,
+    domain::entities::users::Users,
+};
 
 pub struct Iris {
     pool: Pool,
@@ -32,7 +38,7 @@ impl Iris {
     pub async fn run_migrations(&self) -> Result<(), ArgusErr> {
         match &self.pool {
             Pool::Postgres(pg) => sqlx::migrate!("./migrations_postgres").run(pg).await,
-            Pool::SQLite(sqlite) => sqlx::migrate!("./migrations_sqlite").run(sqlite).await,
+            Pool::SQLite(sqlite) => sqlite_migrator().run(sqlite).await,
         }
         .map_err(|e| ArgusErr::operation("Failed to migrate the database.", e))
     }
@@ -40,6 +46,25 @@ impl Iris {
     pub async fn users(&self) -> Users<'_> {
         Users { pool: &self.pool }
     }
+
+    /// Kembalikan `IrisUserRepository` untuk dinjeksikan ke `ArgusAuth`.
+    pub fn user_repository(&self) -> IrisUserRepository {
+        IrisUserRepository { pool: self.pool.clone() }
+    }
+
+    /// Kembalikan `IrisTokenStore` untuk dinjeksikan ke `ArgusAuth`.
+    pub fn token_store(&self) -> IrisTokenStore {
+        IrisTokenStore { pool: self.pool.clone() }
+    }
+}
+
+/// `sqlx.toml` (table-name/create-schemas bernama schema `application`) hanya valid untuk
+/// Postgres; SQLite tidak punya schema, jadi nilai itu di-override di sini.
+pub(crate) fn sqlite_migrator() -> sqlx::migrate::Migrator {
+    let mut migrator = sqlx::migrate!("./migrations_sqlite");
+    migrator.table_name = std::borrow::Cow::Borrowed("_iris_migration");
+    migrator.create_schemas = std::borrow::Cow::Borrowed(&[]);
+    migrator
 }
 
 macro_rules! env {
@@ -95,7 +120,7 @@ pub async fn run_migrations_postgres(pool: &PgPool) -> Result<(), ArgusErr> {
 }
 
 pub async fn run_migrations_sqlite(pool: &SqlitePool) -> Result<(), ArgusErr> {
-    sqlx::migrate!("./migrations_sqlite")
+    sqlite_migrator()
         .run(pool)
         .await
         .map_err(|e| ArgusErr::operation("Failed to migrate the data!", e))

@@ -1,6 +1,6 @@
 use argus::errors::error::ArgusErr;
 use chrono::{DateTime, Utc};
-use sea_query::{Alias, Expr, ExprTrait, Query, enum_def};
+use sea_query::{Alias, Expr, ExprTrait, Func, Query, enum_def};
 
 use crate::{
     core::database::Pool,
@@ -40,13 +40,16 @@ impl Users<'_> {
         let query = Query::select()
             .expr(Expr::cust("*"))
             .from(Alias::new("users"))
-            .and_where(Expr::col(UserIden::Email).eq(email))
+            .and_where(
+                Expr::expr(Func::lower(Expr::col(UserIden::Email)))
+                    .eq(Func::lower(Expr::val(email))),
+            )
             .and_where(Expr::col(UserIden::DeletedAt).is_null())
             .to_owned();
 
         self.pool.fetch_optional(&query).await
     }
-    pub async fn create(&self, data: CreateUser, actor: i64) -> Result<User, ArgusErr> {
+    pub async fn create(&self, data: CreateUser, actor: Option<i64>) -> Result<User, ArgusErr> {
         let now = Utc::now();
         let mut tx = self.pool.begin().await?;
 
@@ -72,6 +75,7 @@ impl Users<'_> {
             .to_owned();
         let user: User = tx.fetch_one(&q).await?;
 
+        let actor_expr: Expr = match actor { Some(id) => id.into(), None => Expr::cust("NULL") };
         let audit = Query::insert()
             .into_table(Alias::new("audit_logs"))
             .columns([
@@ -81,7 +85,7 @@ impl Users<'_> {
                 Alias::new("created_at"),
             ])
             .values_panic([
-                actor.into(),
+                actor_expr,
                 "user.create".into(),
                 user.id.into(),
                 now.into(),
@@ -94,7 +98,7 @@ impl Users<'_> {
 
         Ok(user)
     }
-    pub async fn update(&self, id: i64, data: UpdateUser, actor: i64) -> Result<User, ArgusErr> {
+    pub async fn update(&self, id: i64, data: UpdateUser, actor: Option<i64>) -> Result<User, ArgusErr> {
         let now = Utc::now();
 
         let mut query = Query::update();
@@ -118,7 +122,12 @@ impl Users<'_> {
                 Alias::new("ref_id"),
                 Alias::new("created_at"),
             ])
-            .values_panic([actor.into(), "user.update".into(), id.into(), now.into()])
+            .values_panic([
+                match actor { Some(id) => id.into(), None => Expr::cust("NULL") },
+                "user.update".into(),
+                id.into(),
+                now.into(),
+            ])
             .to_owned();
 
         let mut tx = self.pool.begin().await?;
@@ -129,7 +138,7 @@ impl Users<'_> {
 
         Ok(updated)
     }
-    pub async fn delete(&self, id: i64, actor: i64) -> Result<User, ArgusErr> {
+    pub async fn delete(&self, id: i64, actor: Option<i64>) -> Result<User, ArgusErr> {
         let now = Utc::now();
 
         let soft_delete = Query::update()
@@ -149,7 +158,12 @@ impl Users<'_> {
                 Alias::new("ref_id"),
                 Alias::new("created_at"),
             ])
-            .values_panic([actor.into(), "user.delete".into(), id.into(), now.into()])
+            .values_panic([
+                match actor { Some(id) => id.into(), None => Expr::cust("NULL") },
+                "user.delete".into(),
+                id.into(),
+                now.into(),
+            ])
             .to_owned();
 
         let mut tx = self.pool.begin().await?;
@@ -202,7 +216,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn create_user_returns_created_user(opts: PgPoolOptions, conn: PgConnectOptions) {
         let pg = make_pool(opts, conn).await;
-        let actor = seed_actor(&pg).await;
+        let actor = Some(seed_actor(&pg).await);
         let pool = Pool::Postgres(pg);
         let users = Users { pool: &pool };
 
@@ -230,7 +244,7 @@ mod tests {
         conn: PgConnectOptions,
     ) {
         let pg = make_pool(opts, conn).await;
-        let actor = seed_actor(&pg).await;
+        let actor = Some(seed_actor(&pg).await);
         let pool = Pool::Postgres(pg);
         let users = Users { pool: &pool };
 
@@ -252,7 +266,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn find_by_id_returns_matching_user(opts: PgPoolOptions, conn: PgConnectOptions) {
         let pg = make_pool(opts, conn).await;
-        let actor = seed_actor(&pg).await;
+        let actor = Some(seed_actor(&pg).await);
         let pool = Pool::Postgres(pg);
         let users = Users { pool: &pool };
 
@@ -288,7 +302,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn find_by_email_returns_matching_user(opts: PgPoolOptions, conn: PgConnectOptions) {
         let pg = make_pool(opts, conn).await;
-        let actor = seed_actor(&pg).await;
+        let actor = Some(seed_actor(&pg).await);
         let pool = Pool::Postgres(pg);
         let users = Users { pool: &pool };
 
@@ -327,7 +341,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn update_changes_specified_fields_only(opts: PgPoolOptions, conn: PgConnectOptions) {
         let pg = make_pool(opts, conn).await;
-        let actor = seed_actor(&pg).await;
+        let actor = Some(seed_actor(&pg).await);
         let pool = Pool::Postgres(pg);
         let users = Users { pool: &pool };
 
@@ -363,7 +377,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn update_nonexistent_user_returns_notfound(opts: PgPoolOptions, conn: PgConnectOptions) {
         let pg = make_pool(opts, conn).await;
-        let actor = seed_actor(&pg).await;
+        let actor = Some(seed_actor(&pg).await);
         let pool = Pool::Postgres(pg);
         let users = Users { pool: &pool };
 
@@ -387,7 +401,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn delete_sets_deleted_at_on_user(opts: PgPoolOptions, conn: PgConnectOptions) {
         let pg = make_pool(opts, conn).await;
-        let actor = seed_actor(&pg).await;
+        let actor = Some(seed_actor(&pg).await);
         let pool = Pool::Postgres(pg);
         let users = Users { pool: &pool };
 
@@ -410,7 +424,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn deleted_user_not_returned_by_find(opts: PgPoolOptions, conn: PgConnectOptions) {
         let pg = make_pool(opts, conn).await;
-        let actor = seed_actor(&pg).await;
+        let actor = Some(seed_actor(&pg).await);
         let pool = Pool::Postgres(pg);
         let users = Users { pool: &pool };
 
@@ -439,7 +453,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn delete_nonexistent_user_returns_notfound(opts: PgPoolOptions, conn: PgConnectOptions) {
         let pg = make_pool(opts, conn).await;
-        let actor = seed_actor(&pg).await;
+        let actor = Some(seed_actor(&pg).await);
         let pool = Pool::Postgres(pg);
         let users = Users { pool: &pool };
 

@@ -1,7 +1,7 @@
 -- Add migration script here
 CREATE TABLE application.trading_pair_configs (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    exchange_id BIGINT REFERENCES application.exchanges(id) NOT NULL ON DELETE CASCADE,
+    exchange_id BIGINT REFERENCES application.exchanges(id) ON DELETE CASCADE NOT NULL,
     pair_id BIGINT REFERENCES application.pairs(id) ON DELETE CASCADE,
     max_amount NUMERIC(36,18) NOT NULL DEFAULT 0,
     max_daily_lost DOUBLE PRECISION NOT NULL DEFAULT 0.02,

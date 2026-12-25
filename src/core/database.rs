@@ -5,6 +5,7 @@ use sqlx::{AssertSqlSafe, FromRow, PgPool, SqlitePool, postgres::PgRow, sqlite::
 
 use crate::core::helper::map_db_error;
 
+#[derive(Clone)]
 pub(crate) enum Pool {
     Postgres(PgPool),
     SQLite(SqlitePool),

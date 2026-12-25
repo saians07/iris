@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-argus = { git = "https://github.com/saians07/argus.git", version = "0.1", features = ["log"] }
+argus = { path = "../argus", features = ["log", "auth"] }
 async-trait = "0.1.92"
 chrono = "0.4.45"
 dotenvy = "0.15.7"

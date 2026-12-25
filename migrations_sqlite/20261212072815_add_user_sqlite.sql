@@ -10,3 +10,5 @@ CREATE TABLE users (
     is_active         INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     email_verified_at TEXT
 );
+
+CREATE UNIQUE INDEX users_email_lower_key ON users(lower(email));

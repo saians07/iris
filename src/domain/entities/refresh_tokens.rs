@@ -1,6 +1,6 @@
 use argus::errors::error::ArgusErr;
 use chrono::{DateTime, Utc};
-use sea_query::{Alias, Expr, ExprTrait, Query, enum_def};
+use sea_query::{Alias, Expr, ExprTrait, OnConflict, Query, enum_def};
 
 use crate::core::database::Pool;
 
@@ -16,20 +16,52 @@ pub struct RefreshToken {
     pub created_at: DateTime<Utc>,
 }
 
+#[enum_def]
+#[derive(Debug, sqlx::FromRow)]
+pub struct RefreshFamily {
+    pub id: String,
+    pub user_id: i64,
+    pub expires_at: DateTime<Utc>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
 pub(crate) struct RefreshTokens<'a> {
     pub(crate) pool: &'a Pool,
 }
 
 impl RefreshTokens<'_> {
     /// `token` adalah hash SHA-256 dari refresh token, bukan token mentah.
+    /// Family dibuat bila belum ada (umur absolut ditentukan oleh pembuat pertama).
     pub async fn create(
         &self,
         user_id: i64,
         family_id: &str,
+        family_expires_at: DateTime<Utc>,
         token: &str,
         expires_at: DateTime<Utc>,
     ) -> Result<(), ArgusErr> {
         let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+
+        let family = Query::insert()
+            .into_table(Alias::new("refresh_families"))
+            .columns([
+                RefreshFamilyIden::Id,
+                RefreshFamilyIden::UserId,
+                RefreshFamilyIden::ExpiresAt,
+                RefreshFamilyIden::CreatedAt,
+            ])
+            .values_panic([
+                family_id.into(),
+                user_id.into(),
+                family_expires_at.into(),
+                now.into(),
+            ])
+            .on_conflict(OnConflict::column(RefreshFamilyIden::Id).do_nothing().to_owned())
+            .to_owned();
+        tx.execute(&family).await?;
+
         let q = Query::insert()
             .into_table(Alias::new("refresh_tokens"))
             .columns([
@@ -47,9 +79,9 @@ impl RefreshTokens<'_> {
                 now.into(),
             ])
             .to_owned();
+        tx.execute(&q).await?;
 
-        self.pool.execute(&q).await?;
-        Ok(())
+        tx.commit().await
     }
 
     /// Mengembalikan token apa pun statusnya (termasuk yang sudah dicabut).
@@ -65,40 +97,90 @@ impl RefreshTokens<'_> {
 
     /// Atomik: satu statement `UPDATE ... WHERE revoked_at IS NULL RETURNING *`.
     /// Dari N pemanggil paralel, hanya satu yang mendapat `Some`.
+    /// Satu statement atomik. Token milik family yang sudah dicabut TIDAK bisa dikonsumsi,
+    /// berapa pun urutan commit-nya terhadap `store`/`revoke_family` yang berjalan bersamaan:
+    /// flag family adalah satu-satunya sumber kebenaran.
     pub async fn consume(&self, token: &str) -> Result<Option<RefreshToken>, ArgusErr> {
+        let live_families = Query::select()
+            .column(RefreshFamilyIden::Id)
+            .from(Alias::new("refresh_families"))
+            .and_where(Expr::col(RefreshFamilyIden::RevokedAt).is_null())
+            .to_owned();
         let q = Query::update()
             .table(Alias::new("refresh_tokens"))
             .value(RefreshTokenIden::RevokedAt, Utc::now())
             .and_where(Expr::col(RefreshTokenIden::Token).eq(token))
             .and_where(Expr::col(RefreshTokenIden::RevokedAt).is_null())
+            .and_where(Expr::col(RefreshTokenIden::FamilyId).in_subquery(live_families))
             .returning_all()
             .to_owned();
 
         self.pool.fetch_optional(&q).await
     }
 
+    pub async fn family(&self, family_id: &str) -> Result<Option<RefreshFamily>, ArgusErr> {
+        let q = Query::select()
+            .expr(Expr::cust("*"))
+            .from(Alias::new("refresh_families"))
+            .and_where(Expr::col(RefreshFamilyIden::Id).eq(family_id))
+            .to_owned();
+
+        self.pool.fetch_optional(&q).await
+    }
+
+    /// Tombstone family + semua tokennya dalam satu transaksi.
     pub async fn revoke_family(&self, family_id: &str) -> Result<(), ArgusErr> {
-        let q = Query::update()
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+
+        let fam = Query::update()
+            .table(Alias::new("refresh_families"))
+            .value(RefreshFamilyIden::RevokedAt, now)
+            .and_where(Expr::col(RefreshFamilyIden::Id).eq(family_id))
+            .and_where(Expr::col(RefreshFamilyIden::RevokedAt).is_null())
+            .to_owned();
+        tx.execute(&fam).await?;
+
+        let tokens = Query::update()
             .table(Alias::new("refresh_tokens"))
-            .value(RefreshTokenIden::RevokedAt, Utc::now())
+            .value(RefreshTokenIden::RevokedAt, now)
             .and_where(Expr::col(RefreshTokenIden::FamilyId).eq(family_id))
             .and_where(Expr::col(RefreshTokenIden::RevokedAt).is_null())
             .to_owned();
+        tx.execute(&tokens).await?;
 
-        self.pool.execute(&q).await?;
-        Ok(())
+        tx.commit().await
     }
 
     pub async fn revoke_all_for_user(&self, user_id: i64) -> Result<(), ArgusErr> {
-        let q = Query::update()
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+
+        let fam = Query::update()
+            .table(Alias::new("refresh_families"))
+            .value(RefreshFamilyIden::RevokedAt, now)
+            .and_where(Expr::col(RefreshFamilyIden::UserId).eq(user_id))
+            .and_where(Expr::col(RefreshFamilyIden::RevokedAt).is_null())
+            .to_owned();
+        tx.execute(&fam).await?;
+
+        let tokens = Query::update()
             .table(Alias::new("refresh_tokens"))
-            .value(RefreshTokenIden::RevokedAt, Utc::now())
+            .value(RefreshTokenIden::RevokedAt, now)
             .and_where(Expr::col(RefreshTokenIden::UserId).eq(user_id))
             .and_where(Expr::col(RefreshTokenIden::RevokedAt).is_null())
             .to_owned();
+        tx.execute(&tokens).await?;
 
-        self.pool.execute(&q).await?;
-        Ok(())
+        tx.commit().await
+    }
+
+    /// Family yang tidak dikenal dianggap belum dicabut.
+    pub async fn is_family_revoked(&self, family_id: &str) -> Result<bool, ArgusErr> {
+        Ok(self
+            .family(family_id)
+            .await?
+            .is_some_and(|f| f.revoked_at.is_some()))
     }
 }
 
@@ -131,10 +213,8 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn consume_is_atomic_under_concurrency(opts: PgPoolOptions, conn: PgConnectOptions) {
         let (pool, uid) = setup(opts, conn).await;
-        RefreshTokens { pool: &pool }
-            .create(uid, "fam", "hash1", Utc::now() + Duration::hours(1))
-            .await
-            .unwrap();
+        let (exp, fam) = (Utc::now() + Duration::hours(1), Utc::now() + Duration::days(30));
+        RefreshTokens { pool: &pool }.create(uid, "fam", fam, "hash1", exp).await.unwrap();
 
         let mut tasks = Vec::new();
         for _ in 0..10 {
@@ -148,24 +228,24 @@ mod tests {
             winners += t.await.unwrap() as u32;
         }
         assert_eq!(winners, 1);
-
-        let t = RefreshTokens { pool: &pool }.find("hash1").await.unwrap().unwrap();
-        assert!(t.revoked_at.is_some());
+        assert!(RefreshTokens { pool: &pool }.find("hash1").await.unwrap().unwrap().revoked_at.is_some());
     }
 
     #[sqlx::test(migrations = "./migrations_postgres")]
-    async fn revoke_family_revokes_all_tokens_in_family_only(opts: PgPoolOptions, conn: PgConnectOptions) {
+    async fn revoke_family_leaves_tombstone_and_spares_other_families(opts: PgPoolOptions, conn: PgConnectOptions) {
         let (pool, uid) = setup(opts, conn).await;
         let rt = RefreshTokens { pool: &pool };
-        let exp = Utc::now() + Duration::hours(1);
-        rt.create(uid, "fam-a", "t1", exp).await.unwrap();
-        rt.create(uid, "fam-a", "t2", exp).await.unwrap();
-        rt.create(uid, "fam-b", "t3", exp).await.unwrap();
+        let (exp, fam) = (Utc::now() + Duration::hours(1), Utc::now() + Duration::days(30));
+        rt.create(uid, "fam-a", fam, "t1", exp).await.unwrap();
+        rt.create(uid, "fam-a", fam, "t2", exp).await.unwrap();
+        rt.create(uid, "fam-b", fam, "t3", exp).await.unwrap();
 
         rt.revoke_family("fam-a").await.unwrap();
 
         assert!(rt.find("t1").await.unwrap().unwrap().revoked_at.is_some());
         assert!(rt.find("t2").await.unwrap().unwrap().revoked_at.is_some());
         assert!(rt.find("t3").await.unwrap().unwrap().revoked_at.is_none());
+        assert!(rt.is_family_revoked("fam-a").await.unwrap());
+        assert!(!rt.is_family_revoked("fam-b").await.unwrap());
     }
 }

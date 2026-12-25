@@ -28,13 +28,14 @@ fn to_auth_user(u: User) -> AuthUser {
     }
 }
 
-fn to_stored(t: RefreshToken) -> StoredToken {
+fn to_stored(t: RefreshToken, family_expires_at: DateTime<Utc>, family_revoked: bool) -> StoredToken {
     StoredToken {
         user_id: t.user_id,
         family_id: t.family_id,
+        family_expires_at,
         token: t.token,
         expires_at: t.expires_at,
-        revoked: t.revoked_at.is_some(),
+        revoked: t.revoked_at.is_some() || family_revoked,
     }
 }
 
@@ -98,6 +99,21 @@ impl UserRepository for IrisUserRepository {
         Ok(to_auth_user(u))
     }
 
+    async fn mark_email_verified(&self, user_id: i64) -> Result<(), ArgusErr> {
+        Users { pool: &self.pool }.mark_email_verified(user_id).await
+    }
+
+    async fn claim_unverified_with_identity(
+        &self,
+        user_id: i64,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<(), ArgusErr> {
+        UserIdentities { pool: &self.pool }
+            .claim_unverified(user_id, issuer, subject)
+            .await
+    }
+
     async fn link_identity(
         &self,
         user_id: i64,
@@ -113,26 +129,43 @@ pub struct IrisTokenStore {
     pub(crate) pool: Pool,
 }
 
+impl IrisTokenStore {
+    async fn with_family(&self, t: RefreshToken) -> Result<StoredToken, ArgusErr> {
+        let family = RefreshTokens { pool: &self.pool }
+            .family(&t.family_id)
+            .await?
+            .ok_or_else(|| ArgusErr::operation_ori("Refresh token without family"))?;
+        Ok(to_stored(t, family.expires_at, family.revoked_at.is_some()))
+    }
+}
+
 #[async_trait]
 impl TokenStore for IrisTokenStore {
     async fn store(
         &self,
         user_id: i64,
         family_id: &str,
+        family_expires_at: DateTime<Utc>,
         token: &str,
         expires_at: DateTime<Utc>,
     ) -> Result<(), ArgusErr> {
         RefreshTokens { pool: &self.pool }
-            .create(user_id, family_id, token, expires_at)
+            .create(user_id, family_id, family_expires_at, token, expires_at)
             .await
     }
 
     async fn find(&self, token: &str) -> Result<Option<StoredToken>, ArgusErr> {
-        Ok(RefreshTokens { pool: &self.pool }.find(token).await?.map(to_stored))
+        match (RefreshTokens { pool: &self.pool }).find(token).await? {
+            Some(t) => Ok(Some(self.with_family(t).await?)),
+            None => Ok(None),
+        }
     }
 
     async fn consume(&self, token: &str) -> Result<Option<StoredToken>, ArgusErr> {
-        Ok(RefreshTokens { pool: &self.pool }.consume(token).await?.map(to_stored))
+        match (RefreshTokens { pool: &self.pool }).consume(token).await? {
+            Some(t) => Ok(Some(self.with_family(t).await?)),
+            None => Ok(None),
+        }
     }
 
     async fn revoke_family(&self, family_id: &str) -> Result<(), ArgusErr> {
@@ -141,6 +174,10 @@ impl TokenStore for IrisTokenStore {
 
     async fn revoke_all_for_user(&self, user_id: i64) -> Result<(), ArgusErr> {
         RefreshTokens { pool: &self.pool }.revoke_all_for_user(user_id).await
+    }
+
+    async fn is_family_revoked(&self, family_id: &str) -> Result<bool, ArgusErr> {
+        RefreshTokens { pool: &self.pool }.is_family_revoked(family_id).await
     }
 }
 
@@ -179,12 +216,19 @@ mod tests {
         assert!(users.link_identity(s.id, "iss", "sub-alice").await.is_err());
         assert!(users.link_identity(u.id, "iss", "sub-alice-2").await.is_err());
 
-        // token: consume atomik (tepat satu pemenang), reuse terdeteksi lewat find
+        // token: umur absolut family ikut tersimpan dan terbaca lewat find()
         let exp = Utc::now() + Duration::hours(1);
-        tokens.store(u.id, "fam", "h1", exp).await.unwrap();
-        tokens.store(u.id, "fam", "h2", exp).await.unwrap();
-        tokens.store(u.id, "other", "h3", exp).await.unwrap();
+        let fam_exp = Utc::now() + Duration::days(30);
+        tokens.store(u.id, "fam", fam_exp, "h1", exp).await.unwrap();
+        tokens.store(u.id, "fam", fam_exp, "h2", exp).await.unwrap();
+        tokens.store(u.id, "other", fam_exp, "h3", exp).await.unwrap();
+        tokens.store(s.id, "bobs", fam_exp, "h4", exp).await.unwrap();
+        let f = tokens.find("h1").await.unwrap().unwrap();
+        assert_eq!(f.family_id, "fam");
+        assert!((f.family_expires_at - fam_exp).num_seconds().abs() <= 1);
+        assert!(!f.revoked);
 
+        // consume atomik: 8 paralel -> tepat satu pemenang
         let mut tasks = Vec::new();
         for _ in 0..8 {
             let t = IrisTokenStore { pool: pool.clone() };
@@ -197,13 +241,52 @@ mod tests {
         assert_eq!(winners, 1);
         assert!(tokens.find("h1").await.unwrap().unwrap().revoked);
 
+        // revoke_family: tombstone persisten, token yang disimpan SESUDAHNYA tetap terdeteksi
+        assert!(!tokens.is_family_revoked("fam").await.unwrap());
+        assert!(!tokens.is_family_revoked("unknown").await.unwrap());
         tokens.revoke_family("fam").await.unwrap();
+        assert!(tokens.is_family_revoked("fam").await.unwrap());
         assert!(tokens.find("h2").await.unwrap().unwrap().revoked);
-        assert!(!tokens.find("h3").await.unwrap().unwrap().revoked);
+        tokens.store(u.id, "fam", fam_exp, "h5", exp).await.unwrap();
+        assert!(tokens.is_family_revoked("fam").await.unwrap());
+        assert!(!tokens.is_family_revoked("other").await.unwrap());
 
+        // revoke_all_for_user: semua family milik user, bukan milik user lain
         tokens.revoke_all_for_user(u.id).await.unwrap();
+        assert!(tokens.is_family_revoked("other").await.unwrap());
         assert!(tokens.find("h3").await.unwrap().unwrap().revoked);
+        assert!(!tokens.is_family_revoked("bobs").await.unwrap());
+        assert!(!tokens.find("h4").await.unwrap().unwrap().revoked);
         assert!(tokens.find("missing").await.unwrap().is_none());
+
+        // claim: akun belum terverifikasi diambil alih pemilik email (terbukti lewat IdP)
+        let squat = users.create("victim@corp.id", "Squatter", "attacker-hash").await.unwrap();
+        assert!(!squat.email_verified && !squat.password_hash.is_empty());
+        users.claim_unverified_with_identity(squat.id, "iss", "sub-victim").await.unwrap();
+        let claimed = users.find_by_identity("iss", "sub-victim").await.unwrap().unwrap();
+        assert_eq!(claimed.id, squat.id);
+        assert!(claimed.email_verified);
+        assert!(claimed.password_hash.is_empty());
+
+        // verifikasi email: idempoten, dan user yang tidak ada = NOTFOUND
+        let plain = users.create("plain@corp.id", "Plain", "hash").await.unwrap();
+        assert!(!plain.email_verified);
+        users.mark_email_verified(plain.id).await.unwrap();
+        assert!(users.find_by_id(plain.id).await.unwrap().unwrap().email_verified);
+        users.mark_email_verified(plain.id).await.unwrap();
+        assert_eq!(users.mark_email_verified(9_999_999).await.unwrap_err().error_code(), 404);
+
+        // claim pada akun yang sudah terverifikasi harus gagal tanpa mengubah apa pun
+        assert_eq!(
+            users.claim_unverified_with_identity(s.id, "iss", "sub-evil").await.unwrap_err().error_code(),
+            403
+        );
+        assert!(users.find_by_identity("iss", "sub-evil").await.unwrap().is_none());
+        assert!(users.find_by_id(s.id).await.unwrap().unwrap().password_hash.is_empty());
+        assert_eq!(
+            users.claim_unverified_with_identity(squat.id, "iss", "sub-again").await.unwrap_err().error_code(),
+            403
+        );
     }
 
     #[sqlx::test(migrations = "./migrations_postgres")]

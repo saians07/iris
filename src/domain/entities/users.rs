@@ -49,6 +49,41 @@ impl Users<'_> {
 
         self.pool.fetch_optional(&query).await
     }
+    /// Idempoten: tidak error bila sudah terverifikasi; `NOTFOUND` bila user tidak ada/dihapus.
+    pub async fn mark_email_verified(&self, id: i64) -> Result<(), ArgusErr> {
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+
+        let q = Query::update()
+            .table(Alias::new("users"))
+            .value(UserIden::EmailVerifiedAt, now)
+            .value(UserIden::UpdatedAt, now)
+            .and_where(Expr::col(UserIden::Id).eq(id))
+            .and_where(Expr::col(UserIden::EmailVerifiedAt).is_null())
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .to_owned();
+        if tx.execute(&q).await? == 1 {
+            let audit = Query::insert()
+                .into_table(Alias::new("audit_logs"))
+                .columns([
+                    Alias::new("actor_id"),
+                    Alias::new("event"),
+                    Alias::new("ref_id"),
+                    Alias::new("created_at"),
+                ])
+                .values_panic([Expr::cust("NULL"), "user.verify_email".into(), id.into(), now.into()])
+                .to_owned();
+            tx.execute(&audit).await?;
+            return tx.commit().await;
+        }
+        tx.rollback().await?;
+
+        match self.find_by_id(id).await? {
+            Some(_) => Ok(()),
+            None => Err(ArgusErr::NOTFOUND),
+        }
+    }
+
     pub async fn create(&self, data: CreateUser, actor: Option<i64>) -> Result<User, ArgusErr> {
         let now = Utc::now();
         let mut tx = self.pool.begin().await?;

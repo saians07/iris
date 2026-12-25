@@ -1,7 +1,7 @@
 CREATE TABLE refresh_tokens (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id    INTEGER NOT NULL REFERENCES users(id),
-    family_id  TEXT    NOT NULL,
+    family_id  TEXT    NOT NULL REFERENCES refresh_families(id),
     token      TEXT    NOT NULL,
     expires_at TEXT    NOT NULL,
     revoked_at TEXT,

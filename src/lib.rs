@@ -1,4 +1,6 @@
 pub mod auth;
+#[cfg(test)]
+mod auth_race_tests;
 pub mod core;
 pub mod domain;
 

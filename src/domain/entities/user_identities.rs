@@ -41,6 +41,54 @@ impl UserIdentities<'_> {
         Ok(())
     }
 
+    /// Ambil alih akun yang emailnya belum terverifikasi (satu transaksi, tidak ada perubahan
+    /// parsial): password dikosongkan, email ditandai terverifikasi, identitas ditautkan.
+    /// `FORBIDDEN` jika akun tidak ada / sudah terverifikasi / sudah dihapus.
+    pub async fn claim_unverified(
+        &self,
+        user_id: i64,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<(), ArgusErr> {
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+
+        let claim = Query::update()
+            .table(Alias::new("users"))
+            .value(UserIden::PasswordHash, "")
+            .value(UserIden::EmailVerifiedAt, now)
+            .value(UserIden::UpdatedAt, now)
+            .and_where(Expr::col(UserIden::Id).eq(user_id))
+            .and_where(Expr::col(UserIden::EmailVerifiedAt).is_null())
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .to_owned();
+        if tx.execute(&claim).await? != 1 {
+            tx.rollback().await?;
+            return Err(ArgusErr::FORBIDDEN);
+        }
+
+        tx.execute(&insert_identity(user_id, issuer, subject)).await?;
+
+        let audit = Query::insert()
+            .into_table(Alias::new("audit_logs"))
+            .columns([
+                Alias::new("actor_id"),
+                Alias::new("event"),
+                Alias::new("ref_id"),
+                Alias::new("created_at"),
+            ])
+            .values_panic([
+                Expr::cust("NULL"),
+                "user.claim_sso".into(),
+                user_id.into(),
+                now.into(),
+            ])
+            .to_owned();
+        tx.execute(&audit).await?;
+
+        tx.commit().await
+    }
+
     /// User (email terverifikasi, tanpa password) + identitas dibuat dalam satu transaksi.
     pub async fn create_user_with_identity(
         &self,

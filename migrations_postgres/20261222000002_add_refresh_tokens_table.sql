@@ -1,7 +1,7 @@
 CREATE TABLE application.refresh_tokens (
     id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id    BIGINT      NOT NULL REFERENCES application.users(id),
-    family_id  TEXT        NOT NULL,
+    family_id  TEXT        NOT NULL REFERENCES application.refresh_families(id),
     token      TEXT        NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL,
     revoked_at TIMESTAMPTZ,

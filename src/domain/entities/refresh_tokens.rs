@@ -2,10 +2,10 @@ use argus::errors::error::ArgusErr;
 use chrono::{DateTime, Utc};
 use sea_query::{Alias, Expr, ExprTrait, OnConflict, Query, enum_def};
 
-use crate::core::database::Pool;
+use crate::{core::database::Pool, domain::entities::users::UserIden};
 
 #[enum_def]
-#[derive(Debug, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 pub struct RefreshToken {
     pub id: i64,
     pub user_id: i64,
@@ -14,6 +14,20 @@ pub struct RefreshToken {
     pub expires_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for RefreshToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefreshToken")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("family_id", &self.family_id)
+            .field("token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .field("revoked_at", &self.revoked_at)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
 }
 
 #[enum_def]
@@ -33,6 +47,7 @@ pub(crate) struct RefreshTokens<'a> {
 impl RefreshTokens<'_> {
     /// `token` adalah hash SHA-256 dari refresh token, bukan token mentah.
     /// Family dibuat bila belum ada (umur absolut ditentukan oleh pembuat pertama).
+    /// `UNAUTHENTICATED` bila user nonaktif atau sudah dihapus.
     pub async fn create(
         &self,
         user_id: i64,
@@ -61,6 +76,22 @@ impl RefreshTokens<'_> {
             .on_conflict(OnConflict::column(RefreshFamilyIden::Id).do_nothing().to_owned())
             .to_owned();
         tx.execute(&family).await?;
+
+        // Kunci baris user sampai commit, supaya sesi baru tidak lolos dari deaktivasi yang sedang
+        // berjalan: deaktivasi yang lebih dulu membuat cek ini gagal, yang belakangan menunggu
+        // lalu melihat (dan mencabut) family ini. Di SQLite kuncinya sudah dipegang INSERT di atas.
+        let active_user = Query::select()
+            .column(UserIden::Id)
+            .from(Alias::new("users"))
+            .and_where(Expr::col(UserIden::Id).eq(user_id))
+            .and_where(Expr::col(UserIden::IsActive).eq(true))
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .lock_shared()
+            .to_owned();
+        if tx.fetch_optional::<_, (i64,)>(&active_user).await?.is_none() {
+            tx.rollback().await?;
+            return Err(ArgusErr::UNAUTHENTICATED);
+        }
 
         let q = Query::insert()
             .into_table(Alias::new("refresh_tokens"))
@@ -173,6 +204,34 @@ impl RefreshTokens<'_> {
         tx.execute(&tokens).await?;
 
         tx.commit().await
+    }
+
+    /// Hapus family (dan token-tokennya) yang umur absolutnya sudah lewat. Tidak pernah
+    /// menghapus lebih awal: tombstone harus bertahan sampai `family_expires_at` agar token
+    /// yang bocor tidak bisa dihidupkan kembali. Mengembalikan jumlah family yang dihapus.
+    pub async fn purge_expired(&self) -> Result<u64, ArgusErr> {
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+
+        let expired = Query::select()
+            .column(RefreshFamilyIden::Id)
+            .from(Alias::new("refresh_families"))
+            .and_where(Expr::col(RefreshFamilyIden::ExpiresAt).lt(now))
+            .to_owned();
+        let toks = Query::delete()
+            .from_table(Alias::new("refresh_tokens"))
+            .and_where(Expr::col(RefreshTokenIden::FamilyId).in_subquery(expired))
+            .to_owned();
+        tx.execute(&toks).await?;
+
+        let fams = Query::delete()
+            .from_table(Alias::new("refresh_families"))
+            .and_where(Expr::col(RefreshFamilyIden::ExpiresAt).lt(now))
+            .to_owned();
+        let n = tx.execute(&fams).await?;
+
+        tx.commit().await?;
+        Ok(n)
     }
 
     /// Family yang tidak dikenal dianggap belum dicabut.

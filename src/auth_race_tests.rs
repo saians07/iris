@@ -68,7 +68,7 @@ impl TokenStore for Blind {
 
 type Auth<S> = ArgusAuth<IrisUserRepository, S>;
 
-async fn build_auth<S: TokenStore>(pool: &Pool, tokens: S) -> Auth<S> {
+pub(crate) async fn build_auth<S: TokenStore>(pool: &Pool, tokens: S) -> Auth<S> {
     let (private, public) = keys();
     let cfg = AuthConfig {
         jwt: JwtConfig {

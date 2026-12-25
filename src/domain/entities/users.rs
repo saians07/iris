@@ -8,7 +8,7 @@ use crate::{
 };
 
 #[enum_def]
-#[derive(Debug, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 pub struct User {
     pub id: i64,
     pub email: String,
@@ -19,6 +19,22 @@ pub struct User {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
+}
+
+impl std::fmt::Debug for User {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("User")
+            .field("id", &self.id)
+            .field("email", &self.email)
+            .field("fullname", &self.fullname)
+            .field("password_hash", &"<redacted>")
+            .field("is_active", &self.is_active)
+            .field("email_verified_at", &self.email_verified_at)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("deleted_at", &self.deleted_at)
+            .finish()
+    }
 }
 
 pub struct Users<'a> {
@@ -82,6 +98,41 @@ impl Users<'_> {
             Some(_) => Ok(()),
             None => Err(ArgusErr::NOTFOUND),
         }
+    }
+
+    /// Verifikasi email sekaligus mengganti password, dalam satu statement bersyarat. `false` tanpa
+    /// perubahan apa pun bila akun sudah terverifikasi, nonaktif, dihapus, atau tidak ada.
+    pub async fn verify_email_with_password(&self, id: i64, password_hash: &str) -> Result<bool, ArgusErr> {
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+
+        let q = Query::update()
+            .table(Alias::new("users"))
+            .value(UserIden::PasswordHash, password_hash)
+            .value(UserIden::EmailVerifiedAt, now)
+            .value(UserIden::UpdatedAt, now)
+            .and_where(Expr::col(UserIden::Id).eq(id))
+            .and_where(Expr::col(UserIden::EmailVerifiedAt).is_null())
+            .and_where(Expr::col(UserIden::IsActive).eq(true))
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .to_owned();
+        if tx.execute(&q).await? == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        let audit = Query::insert()
+            .into_table(Alias::new("audit_logs"))
+            .columns([
+                Alias::new("actor_id"),
+                Alias::new("event"),
+                Alias::new("ref_id"),
+                Alias::new("created_at"),
+            ])
+            .values_panic([Expr::cust("NULL"), "user.verify_email".into(), id.into(), now.into()])
+            .to_owned();
+        tx.execute(&audit).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub async fn create(&self, data: CreateUser, actor: Option<i64>) -> Result<User, ArgusErr> {
@@ -169,6 +220,25 @@ impl Users<'_> {
 
         let updated: User = tx.fetch_one(&query).await?;
         tx.execute(&audit).await?;
+
+        // Menonaktifkan akun mencabut semua sesinya (tombstone family + semua token) dalam
+        // transaksi yang sama, supaya reaktivasi tidak menghidupkan sesi lama.
+        if data.is_active == Some(false) {
+            let fam = Query::update()
+                .table(Alias::new("refresh_families"))
+                .value(Alias::new("revoked_at"), now)
+                .and_where(Expr::col(Alias::new("user_id")).eq(id))
+                .and_where(Expr::col(Alias::new("revoked_at")).is_null())
+                .to_owned();
+            tx.execute(&fam).await?;
+            let toks = Query::update()
+                .table(Alias::new("refresh_tokens"))
+                .value(Alias::new("revoked_at"), now)
+                .and_where(Expr::col(Alias::new("user_id")).eq(id))
+                .and_where(Expr::col(Alias::new("revoked_at")).is_null())
+                .to_owned();
+            tx.execute(&toks).await?;
+        }
         tx.commit().await?;
 
         Ok(updated)

@@ -99,8 +99,8 @@ impl UserRepository for IrisUserRepository {
         Ok(to_auth_user(u))
     }
 
-    async fn mark_email_verified(&self, user_id: i64) -> Result<(), ArgusErr> {
-        Users { pool: &self.pool }.mark_email_verified(user_id).await
+    async fn verify_email_with_password(&self, user_id: i64, password_hash: &str) -> Result<bool, ArgusErr> {
+        Users { pool: &self.pool }.verify_email_with_password(user_id, password_hash).await
     }
 
     async fn claim_unverified_with_identity(
@@ -130,6 +130,11 @@ pub struct IrisTokenStore {
 }
 
 impl IrisTokenStore {
+    /// Bersihkan family/token yang umur absolutnya sudah lewat. Panggil berkala (cron).
+    pub async fn purge_expired(&self) -> Result<u64, ArgusErr> {
+        RefreshTokens { pool: &self.pool }.purge_expired().await
+    }
+
     async fn with_family(&self, t: RefreshToken) -> Result<StoredToken, ArgusErr> {
         let family = RefreshTokens { pool: &self.pool }
             .family(&t.family_id)
@@ -268,13 +273,21 @@ mod tests {
         assert!(claimed.email_verified);
         assert!(claimed.password_hash.is_empty());
 
-        // verifikasi email: idempoten, dan user yang tidak ada = NOTFOUND
+        // verifikasi email: password pendaftar tertimpa, dan hanya berlaku sekali
         let plain = users.create("plain@corp.id", "Plain", "hash").await.unwrap();
         assert!(!plain.email_verified);
-        users.mark_email_verified(plain.id).await.unwrap();
-        assert!(users.find_by_id(plain.id).await.unwrap().unwrap().email_verified);
-        users.mark_email_verified(plain.id).await.unwrap();
-        assert_eq!(users.mark_email_verified(9_999_999).await.unwrap_err().error_code(), 404);
+        assert!(users.verify_email_with_password(plain.id, "owner-hash").await.unwrap());
+        assert!(!users.verify_email_with_password(plain.id, "replayed-hash").await.unwrap());
+        let verified = users.find_by_id(plain.id).await.unwrap().unwrap();
+        assert!(verified.email_verified);
+        assert_eq!(verified.password_hash, "owner-hash");
+        assert!(!users.verify_email_with_password(9_999_999, "x").await.unwrap());
+
+        // Users::mark_email_verified (jalur admin/migrasi data): idempoten, tidak ada = NOTFOUND
+        let raw = Users { pool: &pool };
+        raw.mark_email_verified(u.id).await.unwrap();
+        raw.mark_email_verified(u.id).await.unwrap();
+        assert_eq!(raw.mark_email_verified(9_999_999).await.unwrap_err().error_code(), 404);
 
         // claim pada akun yang sudah terverifikasi harus gagal tanpa mengubah apa pun
         assert_eq!(

@@ -36,9 +36,45 @@ impl UserIdentities<'_> {
     }
 
     /// Dibatasi UNIQUE(issuer, subject) dan UNIQUE(user_id, issuer) di database.
+    /// Satu transaksi: password dikosongkan (akun menjadi SSO-only, sehingga password hasil
+    /// pre-hijack tidak bisa dipakai lagi), identitas ditautkan, audit `user.link_sso` dicatat.
+    /// Gagal di tengah jalan = tidak ada perubahan sama sekali.
     pub async fn link(&self, user_id: i64, issuer: &str, subject: &str) -> Result<(), ArgusErr> {
-        self.pool.execute(&insert_identity(user_id, issuer, subject)).await?;
-        Ok(())
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+
+        let wipe = Query::update()
+            .table(Alias::new("users"))
+            .value(UserIden::PasswordHash, "")
+            .value(UserIden::UpdatedAt, now)
+            .and_where(Expr::col(UserIden::Id).eq(user_id))
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .to_owned();
+        if tx.execute(&wipe).await? != 1 {
+            tx.rollback().await?;
+            return Err(ArgusErr::FORBIDDEN);
+        }
+
+        tx.execute(&insert_identity(user_id, issuer, subject)).await?;
+
+        let audit = Query::insert()
+            .into_table(Alias::new("audit_logs"))
+            .columns([
+                Alias::new("actor_id"),
+                Alias::new("event"),
+                Alias::new("ref_id"),
+                Alias::new("created_at"),
+            ])
+            .values_panic([
+                Expr::cust("NULL"),
+                "user.link_sso".into(),
+                user_id.into(),
+                now.into(),
+            ])
+            .to_owned();
+        tx.execute(&audit).await?;
+
+        tx.commit().await
     }
 
     /// Ambil alih akun yang emailnya belum terverifikasi (satu transaksi, tidak ada perubahan

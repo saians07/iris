@@ -1,6 +1,8 @@
 pub mod auth;
 #[cfg(test)]
 mod auth_race_tests;
+#[cfg(test)]
+mod hardening_tests;
 pub mod core;
 pub mod domain;
 
@@ -75,6 +77,31 @@ macro_rules! env {
     };
 }
 
+/// Mode TLS Postgres dari `database_ssl_mode`. Tanpa nilai: `verify-full` untuk host jaringan,
+/// `prefer` hanya untuk loopback / unix socket (pengembangan lokal).
+pub(crate) fn resolve_ssl_mode(
+    host: &str,
+    configured: Option<&str>,
+) -> Result<sqlx::postgres::PgSslMode, ArgusErr> {
+    use sqlx::postgres::PgSslMode::*;
+    match configured.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") => {
+            let local = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
+                || host.starts_with('/');
+            Ok(if local { Prefer } else { VerifyFull })
+        }
+        Some("disable") => Ok(Disable),
+        Some("allow") => Ok(Allow),
+        Some("prefer") => Ok(Prefer),
+        Some("require") => Ok(Require),
+        Some("verify-ca") => Ok(VerifyCa),
+        Some("verify-full") => Ok(VerifyFull),
+        Some(other) => Err(ArgusErr::operation_ori(format!(
+            "database_ssl_mode tidak dikenal: {other}"
+        ))),
+    }
+}
+
 async fn connect_postgres() -> Result<PgPool, ArgusErr> {
     let username = env!("database_username")?;
     let password = env!("database_password")?;
@@ -82,7 +109,10 @@ async fn connect_postgres() -> Result<PgPool, ArgusErr> {
     let host = env!("database_host")?;
     let port = env!("database_port")?;
 
-    let opts = PgConnectOptions::new()
+    let ssl_mode = resolve_ssl_mode(&host, get_var("database_ssl_mode").ok().as_deref())?;
+
+    let mut opts = PgConnectOptions::new()
+        .ssl_mode(ssl_mode)
         .host(&host)
         .port(
             port.parse()
@@ -92,6 +122,9 @@ async fn connect_postgres() -> Result<PgPool, ArgusErr> {
         .password(&password)
         .database(&database)
         .options([("search_path", "application, public")]);
+    if let Ok(root) = get_var("database_ssl_root_cert") {
+        opts = opts.ssl_root_cert(root);
+    }
 
     PgPoolOptions::new()
         .max_connections(5)
@@ -129,3 +162,27 @@ pub async fn run_migrations_sqlite(pool: &SqlitePool) -> Result<(), ArgusErr> {
 }
 
 impl<'a> Users<'a> {}
+
+#[cfg(test)]
+mod tls_tests {
+    use super::resolve_ssl_mode;
+    use sqlx::postgres::PgSslMode::*;
+
+    #[test]
+    fn default_depends_on_host() {
+        assert!(matches!(resolve_ssl_mode("localhost", None).unwrap(), Prefer));
+        assert!(matches!(resolve_ssl_mode("127.0.0.1", None).unwrap(), Prefer));
+        assert!(matches!(resolve_ssl_mode("::1", None).unwrap(), Prefer));
+        assert!(matches!(resolve_ssl_mode("/var/run/postgresql", None).unwrap(), Prefer));
+        assert!(matches!(resolve_ssl_mode("db.internal", None).unwrap(), VerifyFull));
+        assert!(matches!(resolve_ssl_mode("10.0.0.5", Some("")).unwrap(), VerifyFull));
+    }
+
+    #[test]
+    fn explicit_modes_and_garbage() {
+        assert!(matches!(resolve_ssl_mode("db", Some("require")).unwrap(), Require));
+        assert!(matches!(resolve_ssl_mode("db", Some(" Verify-CA ")).unwrap(), VerifyCa));
+        assert!(matches!(resolve_ssl_mode("db", Some("disable")).unwrap(), Disable));
+        assert!(resolve_ssl_mode("db", Some("yes-please")).is_err());
+    }
+}

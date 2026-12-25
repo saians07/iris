@@ -37,6 +37,8 @@ Create a `.env` file at the project root.
 | `database_host`     | Database host (e.g. `localhost`)       |
 | `database_port`     | Database port (e.g. `5432`)            |
 | `database_backend`  | Set to `Postgres`                      |
+| `database_ssl_mode` | Optional: `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`. Default: `verify-full` for any non-loopback host, `prefer` only for `localhost`/`127.0.0.1`/`::1`/unix socket |
+| `database_ssl_root_cert` | Optional: path to the CA certificate used to verify the server (`verify-ca`/`verify-full`) |
 
 **SQLite:**
 

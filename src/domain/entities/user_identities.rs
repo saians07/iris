@@ -1,7 +1,7 @@
 use argus::errors::error::ArgusErr;
 use sea_query::{Alias, Expr, ExprTrait, Query, enum_def};
 
-use super::users::{User, UserIden, Users};
+use super::users::{User, UserIden, Users, revoke_sessions};
 use crate::core::{database::Pool, time::DbTime};
 
 #[enum_def]
@@ -36,7 +36,8 @@ impl UserIdentities<'_> {
 
     /// Dibatasi UNIQUE(issuer, subject) dan UNIQUE(user_id, issuer) di database.
     /// Satu transaksi: password dikosongkan (akun menjadi SSO-only, sehingga password hasil
-    /// pre-hijack tidak bisa dipakai lagi), identitas ditautkan, audit `user.link_sso` dicatat.
+    /// pre-hijack tidak bisa dipakai lagi), identitas ditautkan, semua sesi dicabut, audit
+    /// `user.link_sso` dicatat.
     /// Gagal di tengah jalan = tidak ada perubahan sama sekali.
     pub async fn link(&self, user_id: i64, issuer: &str, subject: &str) -> Result<(), ArgusErr> {
         let now = DbTime::now();
@@ -55,6 +56,7 @@ impl UserIdentities<'_> {
         }
 
         tx.execute(&insert_identity(user_id, issuer, subject)).await?;
+        revoke_sessions(&mut tx, user_id, now).await?;
 
         let audit = Query::insert()
             .into_table(Alias::new("audit_logs"))
@@ -77,7 +79,8 @@ impl UserIdentities<'_> {
     }
 
     /// Ambil alih akun yang emailnya belum terverifikasi (satu transaksi, tidak ada perubahan
-    /// parsial): password dikosongkan, email ditandai terverifikasi, identitas ditautkan.
+    /// parsial): password dikosongkan, email ditandai terverifikasi, identitas ditautkan, dan semua
+    /// sesi dicabut.
     /// `FORBIDDEN` jika akun tidak ada / sudah terverifikasi / sudah dihapus.
     pub async fn claim_unverified(
         &self,
@@ -103,6 +106,7 @@ impl UserIdentities<'_> {
         }
 
         tx.execute(&insert_identity(user_id, issuer, subject)).await?;
+        revoke_sessions(&mut tx, user_id, now).await?;
 
         let audit = Query::insert()
             .into_table(Alias::new("audit_logs"))

@@ -160,10 +160,13 @@ async fn hardening(pool: Pool) {
     assert!(auth.refresh(&mine.refresh_token).await.is_ok());
     let ce = auth.request_email_change(&mine.access_token, pw2, "moved@corp.id", None).await.unwrap().unwrap();
     assert!(auth.request_email_change(&mine.access_token, pw2, "B@corp.id", None).await.unwrap().is_none(), "sudah dipakai");
-    assert_eq!(auth.confirm_email_change(&ce).await.unwrap().old_email, "sso@corp.id");
+    assert_eq!(auth.confirm_email_change(&mine.access_token, &ce).await.unwrap().old_email, "sso@corp.id");
     assert!(auth.login("moved@corp.id", pw2).await.is_ok());
-    assert!(repo.change_email(u.id, "moved@corp.id", "B@corp.id").await.is_err(), "indeks unik");
-    assert!(!repo.change_email(u.id, "bukan@corp.id", "z@corp.id").await.unwrap());
+    assert!(repo.find_by_identity("iss", "sub-s").await.unwrap().is_none(), "SSO lama dilepas");
+    let hash = users.find_by_id(u.id).await.unwrap().unwrap().password_hash;
+    assert!(repo.change_email(u.id, "moved@corp.id", &hash, "B@corp.id").await.is_err(), "indeks unik");
+    assert!(!repo.change_email(u.id, "bukan@corp.id", &hash, "z@corp.id").await.unwrap());
+    assert!(!repo.change_email(u.id, "moved@corp.id", "hash-lama", "z@corp.id").await.unwrap());
     assert_eq!(count_event(&pool, "user.change_email").await, 1);
 
     // limiter DB: atomik di bawah konkurensi, jendela kedaluwarsa, clear, purge
@@ -373,6 +376,65 @@ fn totp_code(secret: &str) -> String {
 }
 
 /// MFA, konfirmasi ulang, dan offboarding lewat stack asli di database asli.
+/// Kredensial dan sesi berganti dalam satu transaksi: tanpa bantuan `revoke_all_for_user` dari Argus,
+/// tidak ada sesi yang selamat. Rehash bukan pergantian password, jadi sesinya tetap hidup.
+async fn credential_changes_revoke_sessions(pool: Pool) {
+    let repo = IrisUserRepository { pool: pool.clone() };
+    let store = IrisTokenStore { pool: pool.clone() };
+    let exp = Timestamp::now() + SignedDuration::from_hours(1);
+    let verified = async |mail: &str| {
+        let u = repo.create(mail, "N", "h").await.unwrap();
+        assert!(repo.reset_password(u.id, "h", "h").await.unwrap());
+        u.id
+    };
+    let session = async |id: i64, name: &str| store.store(id, name, exp, name, exp).await.unwrap();
+    let alive = async |name: &str| {
+        let active = store.is_family_active(name).await.unwrap();
+        assert_eq!(store.find(name).await.unwrap().unwrap().revoked, !active);
+        active
+    };
+
+    let id = verified("p@corp.id").await;
+    session(id, "rehash").await;
+    assert!(repo.replace_password_hash(id, "h", "h2").await.unwrap());
+    assert!(alive("rehash").await);
+    assert!(!repo.change_password(id, "salah", "x").await.unwrap());
+    assert!(!repo.change_email(id, "p@corp.id", "salah", "x@corp.id").await.unwrap());
+    assert!(alive("rehash").await, "perubahan yang ditolak tidak mencabut apa pun");
+    assert!(repo.change_password(id, "h2", "h3").await.unwrap());
+    assert!(!alive("rehash").await);
+    session(id, "reset").await;
+    assert!(repo.reset_password(id, "h3", "h4").await.unwrap());
+    assert!(!alive("reset").await);
+    session(id, "email").await;
+    assert!(repo.change_email(id, "p@corp.id", "h4", "q@corp.id").await.unwrap());
+    assert!(!alive("email").await);
+    session(id, "link").await;
+    repo.link_identity(id, "iss", "s1").await.unwrap();
+    assert!(!alive("link").await);
+
+    let id = repo.create("v@corp.id", "N", "h").await.unwrap().id;
+    session(id, "verify").await;
+    assert!(repo.verify_email_with_password(id, "h2").await.unwrap());
+    assert!(!alive("verify").await);
+    let id = repo.create("c@corp.id", "N", "h").await.unwrap().id;
+    session(id, "claim").await;
+    repo.claim_unverified_with_identity(id, "iss", "s2").await.unwrap();
+    assert!(!alive("claim").await);
+}
+
+#[sqlx::test(migrations = "./migrations_postgres")]
+async fn credential_changes_revoke_sessions_postgres(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pg = opts.connect_with(conn.options([("search_path", "application, public")])).await.unwrap();
+    credential_changes_revoke_sessions(Pool::Postgres(pg)).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn credential_changes_revoke_sessions_sqlite(pool: SqlitePool) {
+    crate::sqlite_migrator().run(&pool).await.unwrap();
+    credential_changes_revoke_sessions(Pool::SQLite(pool)).await;
+}
+
 async fn mfa_and_offboarding(pool: Pool) {
     use argus::auth::{LoginOutcome, MfaProof, MfaResponse, MfaStore};
     let auth = std::sync::Arc::new(build_auth(&pool, IrisTokenStore { pool: pool.clone() }).await);

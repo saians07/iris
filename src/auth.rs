@@ -113,8 +113,18 @@ impl UserRepository for IrisUserRepository {
         Users { pool: &self.pool }.replace_password_hash(user_id, expected_hash, new_hash).await
     }
 
-    async fn change_email(&self, user_id: i64, expected_email: &str, new_email: &str) -> Result<bool, ArgusErr> {
-        Users { pool: &self.pool }.change_email(user_id, expected_email, new_email).await
+    async fn change_password(&self, user_id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {
+        Users { pool: &self.pool }.change_password(user_id, expected_hash, new_hash).await
+    }
+
+    async fn change_email(
+        &self,
+        user_id: i64,
+        expected_email: &str,
+        expected_hash: &str,
+        new_email: &str,
+    ) -> Result<bool, ArgusErr> {
+        Users { pool: &self.pool }.change_email(user_id, expected_email, expected_hash, new_email).await
     }
 
     async fn offboard(&self, user_id: i64) -> Result<bool, ArgusErr> {

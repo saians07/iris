@@ -1,5 +1,5 @@
 use argus::errors::error::ArgusErr;
-use sea_query::{Alias, Expr, ExprTrait, Func, Query, UpdateStatement, enum_def};
+use sea_query::{Alias, DeleteStatement, Expr, ExprTrait, Func, Query, UpdateStatement, enum_def};
 
 use crate::{
     core::{
@@ -107,6 +107,7 @@ impl Users<'_> {
 
     /// Verifikasi email sekaligus mengganti password, dalam satu statement bersyarat. `false` tanpa
     /// perubahan apa pun bila akun sudah terverifikasi, nonaktif, dihapus, atau tidak ada.
+    /// Semua sesi dicabut di transaksi yang sama.
     pub async fn verify_email_with_password(&self, id: i64, password_hash: &str) -> Result<bool, ArgusErr> {
         let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
@@ -136,13 +137,14 @@ impl Users<'_> {
             .values_panic([Expr::cust("NULL"), "user.verify_email".into(), id.into(), now.into()])
             .to_owned();
         tx.execute(&audit).await?;
+        revoke_sessions(&mut tx, id, now).await?;
         tx.commit().await?;
         Ok(true)
     }
 
     /// Ganti password hanya jika hash saat ini masih `expected_hash` dan akun aktif; email ikut
     /// ditandai terverifikasi (tanggal verifikasi yang sudah ada dipertahankan). `false` = tidak ada
-    /// perubahan. Sesi dicabut oleh pemanggil (`ArgusAuth::reset_password`).
+    /// perubahan. Semua sesi dicabut di transaksi yang sama.
     pub async fn reset_password(&self, id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {
         let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
@@ -175,24 +177,31 @@ impl Users<'_> {
             .values_panic([Expr::cust("NULL"), "user.reset_password".into(), id.into(), now.into()])
             .to_owned();
         tx.execute(&audit).await?;
+        revoke_sessions(&mut tx, id, now).await?;
         tx.commit().await?;
         Ok(true)
     }
 
-    /// Ganti hash password saja (ganti password, rehash saat login), bersyarat pada `expected_hash`.
-    pub async fn replace_password_hash(&self, id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {
-        let q = Query::update()
-            .table(Alias::new("users"))
-            .value(UserIden::PasswordHash, new_hash)
-            .value(UserIden::UpdatedAt, DbTime::now())
-            .and_where(Expr::col(UserIden::PasswordHash).eq(expected_hash))
-            .to_owned();
-        self.update_active(q, id, "user.replace_password_hash").await
+    /// Ganti password, bersyarat pada `expected_hash`, dan cabut semua sesi di transaksi yang sama.
+    pub async fn change_password(&self, id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {
+        self.update_active(set_password(expected_hash, new_hash), id, "user.change_password", Also::RevokeSessions).await
     }
 
-    /// Ganti email yang sudah dibuktikan pemiliknya, bersyarat pada email saat ini. Email milik akun
-    /// lain menghasilkan error dari indeks unik.
-    pub async fn change_email(&self, id: i64, expected_email: &str, new_email: &str) -> Result<bool, ArgusErr> {
+    /// Rehash password yang SAMA saat login, bersyarat pada `expected_hash`. Sesi tidak dicabut.
+    pub async fn replace_password_hash(&self, id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {
+        self.update_active(set_password(expected_hash, new_hash), id, "user.replace_password_hash", Also::Nothing).await
+    }
+
+    /// Ganti email yang sudah dibuktikan pemiliknya, bersyarat pada email dan hash password saat ini.
+    /// Identitas SSO dilepas (milik pemegang email lama) dan semua sesi dicabut di transaksi yang
+    /// sama. Email milik akun lain menghasilkan error dari indeks unik.
+    pub async fn change_email(
+        &self,
+        id: i64,
+        expected_email: &str,
+        expected_hash: &str,
+        new_email: &str,
+    ) -> Result<bool, ArgusErr> {
         let now = DbTime::now();
         let q = Query::update()
             .table(Alias::new("users"))
@@ -200,13 +209,21 @@ impl Users<'_> {
             .value(UserIden::EmailVerifiedAt, now)
             .value(UserIden::UpdatedAt, now)
             .and_where(Expr::col(UserIden::Email).eq(expected_email))
+            .and_where(Expr::col(UserIden::PasswordHash).eq(expected_hash))
             .to_owned();
-        self.update_active(q, id, "user.change_email").await
+        self.update_active(q, id, "user.change_email", Also::RevokeSessionsAndUnlinkSso).await
     }
 
     /// Jalankan `q` untuk satu user aktif beserta auditnya dalam satu transaksi. `false` tanpa
     /// perubahan apa pun bila syaratnya tidak terpenuhi.
-    async fn update_active(&self, mut q: UpdateStatement, id: i64, event: &'static str) -> Result<bool, ArgusErr> {
+    async fn update_active(
+        &self,
+        mut q: UpdateStatement,
+        id: i64,
+        event: &'static str,
+        also: Also,
+    ) -> Result<bool, ArgusErr> {
+        let now = DbTime::now();
         q.and_where(Expr::col(UserIden::Id).eq(id))
             .and_where(Expr::col(UserIden::IsActive).eq(true))
             .and_where(Expr::col(UserIden::DeletedAt).is_null());
@@ -223,9 +240,15 @@ impl Users<'_> {
                 Alias::new("ref_id"),
                 Alias::new("created_at"),
             ])
-            .values_panic([Expr::cust("NULL"), event.into(), id.into(), DbTime::now().into()])
+            .values_panic([Expr::cust("NULL"), event.into(), id.into(), now.into()])
             .to_owned();
         tx.execute(&audit).await?;
+        if matches!(also, Also::RevokeSessionsAndUnlinkSso) {
+            tx.execute(&unlink_sso(id)).await?;
+        }
+        if !matches!(also, Also::Nothing) {
+            revoke_sessions(&mut tx, id, now).await?;
+        }
         tx.commit().await?;
         Ok(true)
     }
@@ -407,11 +430,7 @@ impl Users<'_> {
         tx.execute(&audit).await?;
 
         // Lepas identitas SSO supaya pemiliknya bisa membuat akun baru; akun lama tetap tersimpan.
-        let identities = Query::delete()
-            .from_table(Alias::new("user_identities"))
-            .and_where(Expr::col(Alias::new("user_id")).eq(id))
-            .to_owned();
-        tx.execute(&identities).await?;
+        tx.execute(&unlink_sso(id)).await?;
         tx.execute(&delete_all(id)).await?;
         revoke_sessions(&mut tx, id, now).await?;
 
@@ -421,8 +440,31 @@ impl Users<'_> {
     }
 }
 
+/// Yang ikut dikerjakan `update_active` di transaksi yang sama.
+enum Also {
+    Nothing,
+    RevokeSessions,
+    RevokeSessionsAndUnlinkSso,
+}
+
+fn set_password(expected_hash: &str, new_hash: &str) -> UpdateStatement {
+    Query::update()
+        .table(Alias::new("users"))
+        .value(UserIden::PasswordHash, new_hash)
+        .value(UserIden::UpdatedAt, DbTime::now())
+        .and_where(Expr::col(UserIden::PasswordHash).eq(expected_hash))
+        .to_owned()
+}
+
+fn unlink_sso(id: i64) -> DeleteStatement {
+    Query::delete()
+        .from_table(Alias::new("user_identities"))
+        .and_where(Expr::col(Alias::new("user_id")).eq(id))
+        .to_owned()
+}
+
 /// Cabut semua sesi user (tombstone family + semua token) di dalam transaksi pemanggil.
-async fn revoke_sessions(tx: &mut Tx, id: i64, now: DbTime) -> Result<(), ArgusErr> {
+pub(crate) async fn revoke_sessions(tx: &mut Tx, id: i64, now: DbTime) -> Result<(), ArgusErr> {
     let fam = Query::update()
         .table(Alias::new("refresh_families"))
         .value(Alias::new("revoked_at"), now)

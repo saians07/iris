@@ -154,11 +154,12 @@ async fn hardening(pool: Pool) {
     // ganti password & email lewat stack asli
     let u = users.find_by_id(again.id).await.unwrap().unwrap();
     let pw2 = "another horse battery 43";
-    assert_eq!(auth.change_password(u.id, "salah-sekali", pw2).await.err().unwrap().error_code(), 401);
-    let mine = auth.change_password(u.id, pw, pw2).await.unwrap();
+    let at = auth.login("sso@corp.id", pw).await.unwrap().without_mfa().unwrap().access_token;
+    assert_eq!(auth.change_password(&at, "salah-sekali", pw2, None).await.err().unwrap().error_code(), 401);
+    let mine = auth.change_password(&at, pw, pw2, None).await.unwrap();
     assert!(auth.refresh(&mine.refresh_token).await.is_ok());
-    let ce = auth.request_email_change(u.id, pw2, "moved@corp.id").await.unwrap().unwrap();
-    assert!(auth.request_email_change(u.id, pw2, "B@corp.id").await.unwrap().is_none(), "sudah dipakai");
+    let ce = auth.request_email_change(&mine.access_token, pw2, "moved@corp.id", None).await.unwrap().unwrap();
+    assert!(auth.request_email_change(&mine.access_token, pw2, "B@corp.id", None).await.unwrap().is_none(), "sudah dipakai");
     assert_eq!(auth.confirm_email_change(&ce).await.unwrap().old_email, "sso@corp.id");
     assert!(auth.login("moved@corp.id", pw2).await.is_ok());
     assert!(repo.change_email(u.id, "moved@corp.id", "B@corp.id").await.is_err(), "indeks unik");
@@ -385,6 +386,8 @@ async fn mfa_and_offboarding(pool: Pool) {
 
     let e = auth.begin_totp_enrollment(&at, pw, None).await.unwrap();
     let done = auth.finish_totp_enrollment(&at, &e.token, &totp_code(&e.secret), "HP").await.unwrap();
+    assert_eq!(auth.verify_token_strict(&at).await.unwrap_err().error_code(), 401, "sesi lama dicabut");
+    let at = done.session.unwrap().access_token;
     // mundurkan last_step: seolah-olah 30 detik berlalu
     let rewind = async || {
         let r = store.list(uid).await.unwrap().into_iter().find(|r| r.id == done.factor_id).unwrap();

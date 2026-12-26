@@ -48,6 +48,12 @@ Create a `.env` file at the project root.
 | `database_backend` | Set to `SQLite`                         |
 
 
+### MFA dan offboarding untuk `argus::auth`
+
+`iris.mfa_store()` menyimpan faktor TOTP, passkey, dan kode pemulihan di tabel `user_mfa_factors`, untuk `MfaConfig::new`. Isi kolom `data` dikelola Argus.
+
+Untuk orang yang keluar, panggil `ArgusAuth::offboard_user`. Jangan pakai `users.delete`: email dan identitas SSO-nya bisa didaftarkan lagi. Tutorial lengkap ada di README Argus, bagian "Kewajiban Aplikasi Pemakai".
+
 ### Rate limiter untuk `argus::auth`
 
 `iris.rate_limiter()` menyimpan hitungan login dan email di tabel `auth_rate_limits`, sehingga berlaku untuk semua instance. Jalankan `rate_limiter().purge_expired()` dan `token_store().purge_expired()` berkala (cron).

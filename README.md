@@ -47,6 +47,11 @@ Create a `.env` file at the project root.
 | `sqlite_path`      | Path to the `.db` file                  |
 | `database_backend` | Set to `SQLite`                         |
 
+
+### Rate limiter untuk `argus::auth`
+
+`iris.rate_limiter()` menyimpan hitungan login dan email di tabel `auth_rate_limits`, sehingga berlaku untuk semua instance. Jalankan `rate_limiter().purge_expired()` dan `token_store().purge_expired()` berkala (cron).
+
 ## Tracing
 
 IRIS uses [`argus`](https://github.com/saians07/argus) for structured logging. Initialize the tracer at the start of your binary:
@@ -84,19 +89,19 @@ The `*_with_ids!` variants take a request ID as the first argument and prefix th
 cargo run --bin migrate
 ```
 
-Reads `database_backend` from the environment, connects to the configured database, and runs all pending migrations from `./migrations`. Safe to run repeatedly — only unapplied migrations are executed.
+Reads `database_backend` from the environment, connects to the configured database, and runs all pending migrations from `./migrations_postgres` or `./migrations_sqlite`. Safe to run repeatedly — only unapplied migrations are executed.
 
 ## Usage
 
 ### Connect & Migrate
 
 ```rust
-use argus::logs;
+use argus::logs::log::start_tracing;
 use iris::{Iris, core::enums::Backend};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    logs::start_tracing("iris=info");
+    start_tracing("iris=info");
 
     let iris = Iris::connect(Backend::Postgres).await?;
     iris.run_migrations().await?;
@@ -124,7 +129,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         email: "budi@example.com".to_string(),
         fullname: "Budi Santoso".to_string(),
         password_hash: "$argon2id$...".to_string(),
-    }).await?;
+    }, None).await?; // Option<i64>: id of the acting user, for the audit log
 
     // Find by ID
     if let Some(u) = users.find_by_id(user.id).await? {
@@ -140,10 +145,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     users.update(user.id, UpdateUser {
         fullname: Some("Budi Santoso Wijaya".to_string()),
         is_active: None,
-    }).await?;
+    }, None).await?;
 
     // Soft delete: sesi dicabut, email bisa didaftarkan lagi (untuk memblokir: is_active = false)
-    users.delete(user.id).await?;
+    users.delete(user.id, None).await?;
 
     Ok(())
 }
@@ -164,7 +169,8 @@ cargo run --example users
 | `sea-query-sqlx`| Bridge between sea-query and sqlx              |
 | `tokio`         | Async runtime                                  |
 | `dotenvy`       | `.env` file loading                            |
-| `chrono`        | Timestamp handling                             |
+| `jiff`, `jiff-sqlx` | Timestamps; entity fields are `jiff_sqlx::Timestamp`, call `.to_jiff()` for `jiff::Timestamp` |
+| `time`          | Internal only: binds timestamps through sea-query, which has no jiff 1.x support yet |
 | `uuid`          | UUID support                                   |
 | `argus`         | Structured logging & error types               |
 

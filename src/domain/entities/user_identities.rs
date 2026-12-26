@@ -1,9 +1,8 @@
 use argus::errors::error::ArgusErr;
-use chrono::Utc;
 use sea_query::{Alias, Expr, ExprTrait, Query, enum_def};
 
 use super::users::{User, UserIden, Users};
-use crate::core::database::Pool;
+use crate::core::{database::Pool, time::DbTime};
 
 #[enum_def]
 #[derive(Debug, sqlx::FromRow)]
@@ -12,7 +11,7 @@ pub struct UserIdentity {
     pub user_id: i64,
     pub issuer: String,
     pub subject: String,
-    pub created_at: chrono::DateTime<Utc>,
+    pub created_at: jiff_sqlx::Timestamp,
 }
 
 pub(crate) struct UserIdentities<'a> {
@@ -40,7 +39,7 @@ impl UserIdentities<'_> {
     /// pre-hijack tidak bisa dipakai lagi), identitas ditautkan, audit `user.link_sso` dicatat.
     /// Gagal di tengah jalan = tidak ada perubahan sama sekali.
     pub async fn link(&self, user_id: i64, issuer: &str, subject: &str) -> Result<(), ArgusErr> {
-        let now = Utc::now();
+        let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
 
         let wipe = Query::update()
@@ -86,7 +85,7 @@ impl UserIdentities<'_> {
         issuer: &str,
         subject: &str,
     ) -> Result<(), ArgusErr> {
-        let now = Utc::now();
+        let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
 
         let claim = Query::update()
@@ -133,7 +132,7 @@ impl UserIdentities<'_> {
         issuer: &str,
         subject: &str,
     ) -> Result<User, ArgusErr> {
-        let now = Utc::now();
+        let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
 
         let q = Query::insert()
@@ -193,7 +192,7 @@ fn insert_identity(user_id: i64, issuer: &str, subject: &str) -> sea_query::Inse
             UserIdentityIden::Subject,
             UserIdentityIden::CreatedAt,
         ])
-        .values_panic([user_id.into(), issuer.into(), subject.into(), Utc::now().into()])
+        .values_panic([user_id.into(), issuer.into(), subject.into(), DbTime::now().into()])
         .to_owned()
 }
 

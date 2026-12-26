@@ -18,7 +18,7 @@ use sqlx::{
 pub use sqlx::migrate::MigrateError;
 
 use crate::{
-    auth::{IrisTokenStore, IrisUserRepository},
+    auth::{IrisMfaStore, IrisRateLimiter, IrisTokenStore, IrisUserRepository},
     core::database::Pool,
     core::enums::Backend,
     domain::entities::users::Users,
@@ -59,6 +59,16 @@ impl Iris {
     /// Kembalikan `IrisTokenStore` untuk dinjeksikan ke `ArgusAuth`.
     pub fn token_store(&self) -> IrisTokenStore {
         IrisTokenStore { pool: self.pool.clone() }
+    }
+
+    /// Kembalikan `IrisMfaStore` untuk `MfaConfig::new(Arc::new(iris.mfa_store()), ..)`.
+    pub fn mfa_store(&self) -> IrisMfaStore {
+        IrisMfaStore { pool: self.pool.clone() }
+    }
+
+    /// Kembalikan `IrisRateLimiter` untuk `RateLimits::new(Arc::new(iris.rate_limiter()))`.
+    pub fn rate_limiter(&self) -> IrisRateLimiter {
+        IrisRateLimiter { pool: self.pool.clone() }
     }
 }
 

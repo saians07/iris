@@ -1,8 +1,8 @@
 use argus::errors::error::ArgusErr;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sea_query::{Alias, Expr, ExprTrait, OnConflict, Query, enum_def};
 
-use crate::{core::database::Pool, domain::entities::users::UserIden};
+use crate::{core::{database::Pool, time::DbTime}, domain::entities::users::UserIden};
 
 #[enum_def]
 #[derive(sqlx::FromRow)]
@@ -11,9 +11,9 @@ pub struct RefreshToken {
     pub user_id: i64,
     pub family_id: String,
     pub token: String,
-    pub expires_at: DateTime<Utc>,
-    pub revoked_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
+    pub expires_at: jiff_sqlx::Timestamp,
+    pub revoked_at: Option<jiff_sqlx::Timestamp>,
+    pub created_at: jiff_sqlx::Timestamp,
 }
 
 impl std::fmt::Debug for RefreshToken {
@@ -35,9 +35,9 @@ impl std::fmt::Debug for RefreshToken {
 pub struct RefreshFamily {
     pub id: String,
     pub user_id: i64,
-    pub expires_at: DateTime<Utc>,
-    pub revoked_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
+    pub expires_at: jiff_sqlx::Timestamp,
+    pub revoked_at: Option<jiff_sqlx::Timestamp>,
+    pub created_at: jiff_sqlx::Timestamp,
 }
 
 pub(crate) struct RefreshTokens<'a> {
@@ -52,11 +52,11 @@ impl RefreshTokens<'_> {
         &self,
         user_id: i64,
         family_id: &str,
-        family_expires_at: DateTime<Utc>,
+        family_expires_at: Timestamp,
         token: &str,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     ) -> Result<(), ArgusErr> {
-        let now = Utc::now();
+        let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
 
         let family = Query::insert()
@@ -70,7 +70,7 @@ impl RefreshTokens<'_> {
             .values_panic([
                 family_id.into(),
                 user_id.into(),
-                family_expires_at.into(),
+                DbTime(family_expires_at).into(),
                 now.into(),
             ])
             .on_conflict(OnConflict::column(RefreshFamilyIden::Id).do_nothing().to_owned())
@@ -106,7 +106,7 @@ impl RefreshTokens<'_> {
                 user_id.into(),
                 family_id.into(),
                 token.into(),
-                expires_at.into(),
+                DbTime(expires_at).into(),
                 now.into(),
             ])
             .to_owned();
@@ -139,7 +139,7 @@ impl RefreshTokens<'_> {
             .to_owned();
         let q = Query::update()
             .table(Alias::new("refresh_tokens"))
-            .value(RefreshTokenIden::RevokedAt, Utc::now())
+            .value(RefreshTokenIden::RevokedAt, DbTime::now())
             .and_where(Expr::col(RefreshTokenIden::Token).eq(token))
             .and_where(Expr::col(RefreshTokenIden::RevokedAt).is_null())
             .and_where(Expr::col(RefreshTokenIden::FamilyId).in_subquery(live_families))
@@ -161,7 +161,7 @@ impl RefreshTokens<'_> {
 
     /// Tombstone family + semua tokennya dalam satu transaksi.
     pub async fn revoke_family(&self, family_id: &str) -> Result<(), ArgusErr> {
-        let now = Utc::now();
+        let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
 
         let fam = Query::update()
@@ -184,7 +184,7 @@ impl RefreshTokens<'_> {
     }
 
     pub async fn revoke_all_for_user(&self, user_id: i64) -> Result<(), ArgusErr> {
-        let now = Utc::now();
+        let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
 
         let fam = Query::update()
@@ -210,7 +210,7 @@ impl RefreshTokens<'_> {
     /// menghapus lebih awal: tombstone harus bertahan sampai `family_expires_at` agar token
     /// yang bocor tidak bisa dihidupkan kembali. Mengembalikan jumlah family yang dihapus.
     pub async fn purge_expired(&self) -> Result<u64, ArgusErr> {
-        let now = Utc::now();
+        let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
 
         let expired = Query::select()
@@ -234,6 +234,14 @@ impl RefreshTokens<'_> {
         Ok(n)
     }
 
+    /// Family dikenal, belum dicabut, dan belum lewat umur absolutnya.
+    pub async fn is_family_active(&self, family_id: &str) -> Result<bool, ArgusErr> {
+        Ok(self
+            .family(family_id)
+            .await?
+            .is_some_and(|f| f.revoked_at.is_none() && f.expires_at.to_jiff() > Timestamp::now()))
+    }
+
     /// Family yang tidak dikenal dianggap belum dicabut.
     pub async fn is_family_revoked(&self, family_id: &str) -> Result<bool, ArgusErr> {
         Ok(self
@@ -247,7 +255,7 @@ impl RefreshTokens<'_> {
 mod tests {
     use std::sync::Arc;
 
-    use chrono::Duration;
+    use jiff::SignedDuration;
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
     use super::*;
@@ -272,7 +280,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations_postgres")]
     async fn consume_is_atomic_under_concurrency(opts: PgPoolOptions, conn: PgConnectOptions) {
         let (pool, uid) = setup(opts, conn).await;
-        let (exp, fam) = (Utc::now() + Duration::hours(1), Utc::now() + Duration::days(30));
+        let (exp, fam) = (Timestamp::now() + SignedDuration::from_hours(1), Timestamp::now() + SignedDuration::from_hours(30 * 24));
         RefreshTokens { pool: &pool }.create(uid, "fam", fam, "hash1", exp).await.unwrap();
 
         let mut tasks = Vec::new();
@@ -294,7 +302,7 @@ mod tests {
     async fn revoke_family_leaves_tombstone_and_spares_other_families(opts: PgPoolOptions, conn: PgConnectOptions) {
         let (pool, uid) = setup(opts, conn).await;
         let rt = RefreshTokens { pool: &pool };
-        let (exp, fam) = (Utc::now() + Duration::hours(1), Utc::now() + Duration::days(30));
+        let (exp, fam) = (Timestamp::now() + SignedDuration::from_hours(1), Timestamp::now() + SignedDuration::from_hours(30 * 24));
         rt.create(uid, "fam-a", fam, "t1", exp).await.unwrap();
         rt.create(uid, "fam-a", fam, "t2", exp).await.unwrap();
         rt.create(uid, "fam-b", fam, "t3", exp).await.unwrap();

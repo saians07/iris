@@ -5,11 +5,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration as StdDuration;
 
 use argus::{
-    auth::{ArgusAuth, AuthConfig, JwtConfig, StoredToken, TokenStore},
+    auth::{
+        ArgusAuth, AuthConfig, JwtAlgorithm, JwtConfig, PasswordPolicy, RateLimits, StoredToken, TokenStore,
+    },
     errors::error::ArgusErr,
 };
-use chrono::DateTime;
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rsa::{
     RsaPrivateKey, RsaPublicKey,
     pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding},
@@ -21,7 +22,7 @@ use sqlx::{
 };
 
 use crate::{
-    auth::{IrisTokenStore, IrisUserRepository},
+    auth::{IrisRateLimiter, IrisTokenStore, IrisUserRepository},
     core::database::Pool,
     domain::{dtos::users::CreateUser, entities::users::Users},
 };
@@ -46,7 +47,7 @@ struct Blind(IrisTokenStore);
 
 #[async_trait::async_trait]
 impl TokenStore for Blind {
-    async fn store(&self, u: i64, f: &str, fe: DateTime<Utc>, t: &str, e: DateTime<Utc>) -> Result<(), ArgusErr> {
+    async fn store(&self, u: i64, f: &str, fe: Timestamp, t: &str, e: Timestamp) -> Result<(), ArgusErr> {
         self.0.store(u, f, fe, t, e).await
     }
     async fn find(&self, t: &str) -> Result<Option<StoredToken>, ArgusErr> {
@@ -61,10 +62,15 @@ impl TokenStore for Blind {
     async fn revoke_all_for_user(&self, u: i64) -> Result<(), ArgusErr> {
         self.0.revoke_all_for_user(u).await
     }
+    async fn is_family_active(&self, f: &str) -> Result<bool, ArgusErr> {
+        self.0.is_family_active(f).await
+    }
     async fn is_family_revoked(&self, _: &str) -> Result<bool, ArgusErr> {
         Ok(false)
     }
 }
+
+const MFA_KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 
 type Auth<S> = ArgusAuth<IrisUserRepository, S>;
 
@@ -72,6 +78,8 @@ pub(crate) async fn build_auth<S: TokenStore>(pool: &Pool, tokens: S) -> Auth<S>
     let (private, public) = keys();
     let cfg = AuthConfig {
         jwt: JwtConfig {
+            algorithm: JwtAlgorithm::RS256,
+            previous_keys: vec![],
             private_key_pem: private.clone(),
             public_key_pem: public.clone(),
             access_token_ttl: StdDuration::from_secs(900),
@@ -81,6 +89,15 @@ pub(crate) async fn build_auth<S: TokenStore>(pool: &Pool, tokens: S) -> Auth<S>
             issuer: "race".into(),
         },
         oidc: None,
+        mfa: Some(argus::auth::MfaConfig::new(Arc::new(crate::auth::IrisMfaStore { pool: pool.clone() }), "Iris Test", MFA_KEY).unwrap()),
+        password: PasswordPolicy::default(),
+        rate_limits: {
+            // limiter asli lewat DB; cooldown email dimatikan agar tes bisa meminta berulang
+            let mut l = RateLimits::new(Arc::new(IrisRateLimiter { pool: pool.clone() }));
+            l.email.max = u32::MAX;
+            l.email_daily.max = u32::MAX;
+            l
+        },
         max_concurrent_password_ops: 4,
         require_verified_email: false,
         email_verification_ttl: StdDuration::from_secs(86400),
@@ -139,15 +156,15 @@ async fn run<S: TokenStore + 'static>(pool: &Pool, auth: &Arc<Auth<S>>, sc: Scen
             .unwrap()
             .id;
         let raw = format!("raw-{round}-{i}-{}", "t".repeat(40));
-        let now = Utc::now();
+        let now = Timestamp::now();
         let store = IrisTokenStore { pool: pool.clone() };
         argus::auth::TokenStore::store(
             &store,
             uid,
             &format!("fam-{round}-{i}"),
-            now + Duration::days(30),
+            now + SignedDuration::from_hours(30 * 24),
             &sha(&raw),
-            now + Duration::days(7),
+            now + SignedDuration::from_hours(7 * 24),
         )
         .await
         .unwrap();

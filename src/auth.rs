@@ -1,17 +1,19 @@
 use argus::{
-    auth::{AuthUser, StoredToken, TokenStore, UserRepository},
+    auth::{AuthUser, MfaRecord, MfaStore, RateLimiter, StoredToken, TokenStore, UserRepository},
     errors::error::ArgusErr,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::{
     core::database::Pool,
     domain::{
         dtos::users::CreateUser,
         entities::{
+            auth_rate_limits::AuthRateLimits,
             refresh_tokens::{RefreshToken, RefreshTokens},
             user_identities::UserIdentities,
+            user_mfa_factors::UserMfaFactors,
             users::{User, Users},
         },
     },
@@ -28,13 +30,13 @@ fn to_auth_user(u: User) -> AuthUser {
     }
 }
 
-fn to_stored(t: RefreshToken, family_expires_at: DateTime<Utc>, family_revoked: bool) -> StoredToken {
+fn to_stored(t: RefreshToken, family_expires_at: Timestamp, family_revoked: bool) -> StoredToken {
     StoredToken {
         user_id: t.user_id,
         family_id: t.family_id,
         family_expires_at,
         token: t.token,
-        expires_at: t.expires_at,
+        expires_at: t.expires_at.to_jiff(),
         revoked: t.revoked_at.is_some() || family_revoked,
     }
 }
@@ -103,6 +105,22 @@ impl UserRepository for IrisUserRepository {
         Users { pool: &self.pool }.verify_email_with_password(user_id, password_hash).await
     }
 
+    async fn reset_password(&self, user_id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {
+        Users { pool: &self.pool }.reset_password(user_id, expected_hash, new_hash).await
+    }
+
+    async fn replace_password_hash(&self, user_id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {
+        Users { pool: &self.pool }.replace_password_hash(user_id, expected_hash, new_hash).await
+    }
+
+    async fn change_email(&self, user_id: i64, expected_email: &str, new_email: &str) -> Result<bool, ArgusErr> {
+        Users { pool: &self.pool }.change_email(user_id, expected_email, new_email).await
+    }
+
+    async fn offboard(&self, user_id: i64) -> Result<bool, ArgusErr> {
+        Users { pool: &self.pool }.offboard(user_id, None).await
+    }
+
     async fn claim_unverified_with_identity(
         &self,
         user_id: i64,
@@ -140,7 +158,7 @@ impl IrisTokenStore {
             .family(&t.family_id)
             .await?
             .ok_or_else(|| ArgusErr::operation_ori("Refresh token without family"))?;
-        Ok(to_stored(t, family.expires_at, family.revoked_at.is_some()))
+        Ok(to_stored(t, family.expires_at.to_jiff(), family.revoked_at.is_some()))
     }
 }
 
@@ -150,9 +168,9 @@ impl TokenStore for IrisTokenStore {
         &self,
         user_id: i64,
         family_id: &str,
-        family_expires_at: DateTime<Utc>,
+        family_expires_at: Timestamp,
         token: &str,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     ) -> Result<(), ArgusErr> {
         RefreshTokens { pool: &self.pool }
             .create(user_id, family_id, family_expires_at, token, expires_at)
@@ -184,11 +202,72 @@ impl TokenStore for IrisTokenStore {
     async fn is_family_revoked(&self, family_id: &str) -> Result<bool, ArgusErr> {
         RefreshTokens { pool: &self.pool }.is_family_revoked(family_id).await
     }
+
+    async fn is_family_active(&self, family_id: &str) -> Result<bool, ArgusErr> {
+        RefreshTokens { pool: &self.pool }.is_family_active(family_id).await
+    }
+}
+
+/// `MfaStore` lewat database, untuk `MfaConfig::new(Arc::new(iris.mfa_store()), ..)`.
+pub struct IrisMfaStore {
+    pub(crate) pool: Pool,
+}
+
+#[async_trait]
+impl MfaStore for IrisMfaStore {
+    async fn list(&self, user_id: i64) -> Result<Vec<MfaRecord>, ArgusErr> {
+        UserMfaFactors { pool: &self.pool }.list(user_id).await
+    }
+
+    async fn insert(&self, record: MfaRecord) -> Result<(), ArgusErr> {
+        UserMfaFactors { pool: &self.pool }.insert(record).await
+    }
+
+    async fn replace_data(&self, id: &str, expected: &str, new: &str) -> Result<bool, ArgusErr> {
+        UserMfaFactors { pool: &self.pool }.replace_data(id, expected, new).await
+    }
+
+    async fn remove(&self, user_id: i64, id: &str) -> Result<bool, ArgusErr> {
+        UserMfaFactors { pool: &self.pool }.remove(user_id, id).await
+    }
+
+    async fn remove_all(&self, user_id: i64) -> Result<(), ArgusErr> {
+        UserMfaFactors { pool: &self.pool }.remove_all(user_id).await
+    }
+}
+
+/// `RateLimiter` lewat database: hitungannya dibagi antar instance dan bertahan saat restart.
+pub struct IrisRateLimiter {
+    pub(crate) pool: Pool,
+}
+
+impl IrisRateLimiter {
+    /// Bersihkan hitungan yang jendelanya sudah lewat. Panggil berkala (cron).
+    pub async fn purge_expired(&self) -> Result<u64, ArgusErr> {
+        AuthRateLimits { pool: &self.pool }.purge_expired().await
+    }
+}
+
+#[async_trait]
+impl RateLimiter for IrisRateLimiter {
+    async fn hit(&self, key: &str, window: std::time::Duration) -> Result<u32, ArgusErr> {
+        let hits = AuthRateLimits { pool: &self.pool }.hit(key, window).await?;
+        Ok(u32::try_from(hits).unwrap_or(u32::MAX))
+    }
+
+    async fn count(&self, key: &str) -> Result<u32, ArgusErr> {
+        let hits = AuthRateLimits { pool: &self.pool }.count(key).await?;
+        Ok(u32::try_from(hits).unwrap_or(u32::MAX))
+    }
+
+    async fn clear(&self, key: &str) -> Result<(), ArgusErr> {
+        AuthRateLimits { pool: &self.pool }.clear(key).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::Duration;
+    use jiff::SignedDuration;
     use sqlx::{
         SqlitePool,
         postgres::{PgConnectOptions, PgPoolOptions},
@@ -222,15 +301,15 @@ mod tests {
         assert!(users.link_identity(u.id, "iss", "sub-alice-2").await.is_err());
 
         // token: umur absolut family ikut tersimpan dan terbaca lewat find()
-        let exp = Utc::now() + Duration::hours(1);
-        let fam_exp = Utc::now() + Duration::days(30);
+        let exp = Timestamp::now() + SignedDuration::from_hours(1);
+        let fam_exp = Timestamp::now() + SignedDuration::from_hours(30 * 24);
         tokens.store(u.id, "fam", fam_exp, "h1", exp).await.unwrap();
         tokens.store(u.id, "fam", fam_exp, "h2", exp).await.unwrap();
         tokens.store(u.id, "other", fam_exp, "h3", exp).await.unwrap();
         tokens.store(s.id, "bobs", fam_exp, "h4", exp).await.unwrap();
         let f = tokens.find("h1").await.unwrap().unwrap();
         assert_eq!(f.family_id, "fam");
-        assert!((f.family_expires_at - fam_exp).num_seconds().abs() <= 1);
+        assert!(f.family_expires_at.duration_since(fam_exp).abs() < SignedDuration::from_millis(1));
         assert!(!f.revoked);
 
         // consume atomik: 8 paralel -> tepat satu pemenang

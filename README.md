@@ -48,6 +48,18 @@ Create a `.env` file at the project root.
 | `database_backend` | Set to `SQLite`                         |
 
 
+### Fitur `auth`
+
+Penyimpanan untuk `argus::auth` (`user_repository()`, `token_store()`, `mfa_store()`, `rate_limiter()`) hanya ada bila fitur `auth` dinyalakan. Aplikasi yang hanya butuh database tidak ikut mengompilasi Argon2, OIDC, dan WebAuthn.
+
+```toml
+iris = { path = "path/to/iris", features = ["auth"] }
+```
+
+`Users` dan migrasi tidak bergantung pada fitur ini: tabel auth selalu dibuat, dan `offboard`/`delete` selalu mencabut sesi serta menghapus faktor MFA.
+
+Tes Iris yang lengkap: `DATABASE_URL=postgres://... cargo test --features auth`. Aturan penyimpanan yang berlaku untuk semua database diuji oleh `argus::auth::testing`, lihat `src/contract_tests.rs`.
+
 ### MFA dan offboarding untuk `argus::auth`
 
 `iris.mfa_store()` menyimpan faktor TOTP, passkey, dan kode pemulihan di tabel `user_mfa_factors`, untuk `MfaConfig::new`. Isi kolom `data` dikelola Argus.

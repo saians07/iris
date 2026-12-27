@@ -18,6 +18,7 @@ pub(crate) enum Tx {
 
 macro_rules! impl_sql_func {
     ($E: ident, [$($m:tt)?], |$x:ident| $ex:expr) => {
+        #[allow(dead_code)] // tidak semua metode dipakai oleh Pool dan Tx, terutama tanpa fitur `auth`
         impl $E {
             pub(crate) async fn fetch_optional<S: SqlxBinder, T>(
                 & $($m)? self,

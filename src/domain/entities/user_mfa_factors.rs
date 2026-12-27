@@ -2,8 +2,9 @@ use argus::{
     auth::{MfaKind, MfaRecord},
     errors::error::ArgusErr,
 };
-use sea_query::{Alias, DeleteStatement, Expr, ExprTrait, Order, Query, enum_def};
+use sea_query::{Alias, Expr, ExprTrait, Order, Query, enum_def};
 
+use super::users::delete_mfa_factors;
 use crate::core::{database::Pool, time::DbTime};
 
 #[enum_def]
@@ -81,20 +82,12 @@ impl UserMfaFactors<'_> {
     }
 
     pub async fn remove(&self, user_id: i64, id: &str) -> Result<bool, ArgusErr> {
-        let mut q = delete_all(user_id);
+        let mut q = delete_mfa_factors(user_id);
         q.and_where(Expr::col(UserMfaFactorIden::Id).eq(id));
         Ok(self.pool.execute(&q).await? == 1)
     }
 
     pub async fn remove_all(&self, user_id: i64) -> Result<(), ArgusErr> {
-        self.pool.execute(&delete_all(user_id)).await.map(|_| ())
+        self.pool.execute(&delete_mfa_factors(user_id)).await.map(|_| ())
     }
-}
-
-/// Juga dipakai di dalam transaksi `Users::delete` dan `Users::offboard`.
-pub(crate) fn delete_all(user_id: i64) -> DeleteStatement {
-    Query::delete()
-        .from_table(Alias::new("user_mfa_factors"))
-        .and_where(Expr::col(UserMfaFactorIden::UserId).eq(user_id))
-        .to_owned()
 }

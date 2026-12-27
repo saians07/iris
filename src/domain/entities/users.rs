@@ -6,10 +6,7 @@ use crate::{
         database::{Pool, Tx},
         time::DbTime,
     },
-    domain::{
-        dtos::users::{CreateUser, UpdateUser},
-        entities::user_mfa_factors::delete_all,
-    },
+    domain::dtos::users::{CreateUser, UpdateUser},
 };
 
 #[enum_def]
@@ -383,7 +380,7 @@ impl Users<'_> {
             ])
             .to_owned();
         tx.execute(&audit).await?;
-        tx.execute(&delete_all(id)).await?;
+        tx.execute(&delete_mfa_factors(id)).await?;
         revoke_sessions(&mut tx, id, now).await?;
         tx.commit().await?;
         Ok(true)
@@ -431,7 +428,7 @@ impl Users<'_> {
 
         // Lepas identitas SSO supaya pemiliknya bisa membuat akun baru; akun lama tetap tersimpan.
         tx.execute(&unlink_sso(id)).await?;
-        tx.execute(&delete_all(id)).await?;
+        tx.execute(&delete_mfa_factors(id)).await?;
         revoke_sessions(&mut tx, id, now).await?;
 
         tx.commit().await?;
@@ -460,6 +457,15 @@ fn unlink_sso(id: i64) -> DeleteStatement {
     Query::delete()
         .from_table(Alias::new("user_identities"))
         .and_where(Expr::col(Alias::new("user_id")).eq(id))
+        .to_owned()
+}
+
+/// Di sini, bukan di `user_mfa_factors`, karena `offboard` dan `delete` harus menghapus faktor MFA
+/// juga bila fitur `auth` tidak dinyalakan.
+pub(crate) fn delete_mfa_factors(user_id: i64) -> DeleteStatement {
+    Query::delete()
+        .from_table(Alias::new("user_mfa_factors"))
+        .and_where(Expr::col(Alias::new("user_id")).eq(user_id))
         .to_owned()
 }
 

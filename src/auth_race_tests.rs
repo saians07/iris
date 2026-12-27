@@ -100,7 +100,7 @@ pub(crate) async fn build_auth<S: TokenStore>(pool: &Pool, tokens: S) -> Auth<S>
         },
         max_concurrent_password_ops: 4,
         require_verified_email: false,
-        email_verification_ttl: StdDuration::from_secs(86400),
+        email_verification_ttl: StdDuration::from_secs(600),
     };
     ArgusAuth::new(
         cfg,
@@ -111,8 +111,9 @@ pub(crate) async fn build_auth<S: TokenStore>(pool: &Pool, tokens: S) -> Auth<S>
     .unwrap()
 }
 
+/// Sama dengan hash di Argus: token dan audience dari `build_auth`.
 fn sha(raw: &str) -> String {
-    format!("{:x}", Sha256::digest(raw.as_bytes()))
+    format!("{:x}", Sha256::digest(format!("{raw}\nrace")))
 }
 
 async fn all_hashes(pool: &Pool, uid: i64) -> Vec<String> {

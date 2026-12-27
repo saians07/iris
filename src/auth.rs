@@ -145,10 +145,11 @@ impl UserRepository for IrisUserRepository {
     async fn link_identity(
         &self,
         user_id: i64,
+        expected_email: &str,
         issuer: &str,
         subject: &str,
     ) -> Result<(), ArgusErr> {
-        UserIdentities { pool: &self.pool }.link(user_id, issuer, subject).await
+        UserIdentities { pool: &self.pool }.link(user_id, expected_email, issuer, subject).await
     }
 }
 
@@ -272,137 +273,5 @@ impl RateLimiter for IrisRateLimiter {
 
     async fn clear(&self, key: &str) -> Result<(), ArgusErr> {
         AuthRateLimits { pool: &self.pool }.clear(key).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use jiff::SignedDuration;
-    use sqlx::{
-        SqlitePool,
-        postgres::{PgConnectOptions, PgPoolOptions},
-    };
-
-    use super::*;
-
-    /// Skenario yang sama dijalankan di kedua backend agar perilakunya terjamin identik.
-    async fn exercise(pool: Pool) {
-        let users = IrisUserRepository { pool: pool.clone() };
-        let tokens = IrisTokenStore { pool: pool.clone() };
-
-        // registrasi password: belum terverifikasi; lookup email case-insensitive
-        let u = users.create("alice@corp.id", "Alice", "hash").await.unwrap();
-        assert!(!u.email_verified);
-        assert_eq!(users.find_by_email("ALICE@Corp.ID").await.unwrap().unwrap().id, u.id);
-        assert!(users.create("Alice@corp.id", "Dup", "hash").await.is_err());
-
-        // SSO: user baru terverifikasi + identitas dalam satu transaksi
-        let s = users.create_with_identity("bob@corp.id", "Bob", "iss", "sub-bob").await.unwrap();
-        assert!(s.email_verified && s.password_hash.is_empty());
-        assert_eq!(users.find_by_identity("iss", "sub-bob").await.unwrap().unwrap().id, s.id);
-        assert!(users.find_by_identity("iss", "nope").await.unwrap().is_none());
-        // gagal di tengah transaksi -> user tidak tertinggal
-        assert!(users.create_with_identity("eve@corp.id", "Eve", "iss", "sub-bob").await.is_err());
-        assert!(users.find_by_email("eve@corp.id").await.unwrap().is_none());
-
-        // penautan: UNIQUE(issuer, subject) dan UNIQUE(user_id, issuer)
-        users.link_identity(u.id, "iss", "sub-alice").await.unwrap();
-        assert!(users.link_identity(s.id, "iss", "sub-alice").await.is_err());
-        assert!(users.link_identity(u.id, "iss", "sub-alice-2").await.is_err());
-
-        // token: umur absolut family ikut tersimpan dan terbaca lewat find()
-        let exp = Timestamp::now() + SignedDuration::from_hours(1);
-        let fam_exp = Timestamp::now() + SignedDuration::from_hours(30 * 24);
-        tokens.store(u.id, "fam", fam_exp, "h1", exp).await.unwrap();
-        tokens.store(u.id, "fam", fam_exp, "h2", exp).await.unwrap();
-        tokens.store(u.id, "other", fam_exp, "h3", exp).await.unwrap();
-        tokens.store(s.id, "bobs", fam_exp, "h4", exp).await.unwrap();
-        let f = tokens.find("h1").await.unwrap().unwrap();
-        assert_eq!(f.family_id, "fam");
-        assert!(f.family_expires_at.duration_since(fam_exp).abs() < SignedDuration::from_millis(1));
-        assert!(!f.revoked);
-
-        // consume atomik: 8 paralel -> tepat satu pemenang
-        let mut tasks = Vec::new();
-        for _ in 0..8 {
-            let t = IrisTokenStore { pool: pool.clone() };
-            tasks.push(tokio::spawn(async move { t.consume("h1").await.unwrap().is_some() }));
-        }
-        let mut winners = 0;
-        for t in tasks {
-            winners += t.await.unwrap() as u32;
-        }
-        assert_eq!(winners, 1);
-        assert!(tokens.find("h1").await.unwrap().unwrap().revoked);
-
-        // revoke_family: tombstone persisten, token yang disimpan SESUDAHNYA tetap terdeteksi
-        assert!(!tokens.is_family_revoked("fam").await.unwrap());
-        assert!(!tokens.is_family_revoked("unknown").await.unwrap());
-        tokens.revoke_family("fam").await.unwrap();
-        assert!(tokens.is_family_revoked("fam").await.unwrap());
-        assert!(tokens.find("h2").await.unwrap().unwrap().revoked);
-        tokens.store(u.id, "fam", fam_exp, "h5", exp).await.unwrap();
-        assert!(tokens.is_family_revoked("fam").await.unwrap());
-        assert!(!tokens.is_family_revoked("other").await.unwrap());
-
-        // revoke_all_for_user: semua family milik user, bukan milik user lain
-        tokens.revoke_all_for_user(u.id).await.unwrap();
-        assert!(tokens.is_family_revoked("other").await.unwrap());
-        assert!(tokens.find("h3").await.unwrap().unwrap().revoked);
-        assert!(!tokens.is_family_revoked("bobs").await.unwrap());
-        assert!(!tokens.find("h4").await.unwrap().unwrap().revoked);
-        assert!(tokens.find("missing").await.unwrap().is_none());
-
-        // claim: akun belum terverifikasi diambil alih pemilik email (terbukti lewat IdP)
-        let squat = users.create("victim@corp.id", "Squatter", "attacker-hash").await.unwrap();
-        assert!(!squat.email_verified && !squat.password_hash.is_empty());
-        users.claim_unverified_with_identity(squat.id, "iss", "sub-victim").await.unwrap();
-        let claimed = users.find_by_identity("iss", "sub-victim").await.unwrap().unwrap();
-        assert_eq!(claimed.id, squat.id);
-        assert!(claimed.email_verified);
-        assert!(claimed.password_hash.is_empty());
-
-        // verifikasi email: password pendaftar tertimpa, dan hanya berlaku sekali
-        let plain = users.create("plain@corp.id", "Plain", "hash").await.unwrap();
-        assert!(!plain.email_verified);
-        assert!(users.verify_email_with_password(plain.id, "owner-hash").await.unwrap());
-        assert!(!users.verify_email_with_password(plain.id, "replayed-hash").await.unwrap());
-        let verified = users.find_by_id(plain.id).await.unwrap().unwrap();
-        assert!(verified.email_verified);
-        assert_eq!(verified.password_hash, "owner-hash");
-        assert!(!users.verify_email_with_password(9_999_999, "x").await.unwrap());
-
-        // Users::mark_email_verified (jalur admin/migrasi data): idempoten, tidak ada = NOTFOUND
-        let raw = Users { pool: &pool };
-        raw.mark_email_verified(u.id).await.unwrap();
-        raw.mark_email_verified(u.id).await.unwrap();
-        assert_eq!(raw.mark_email_verified(9_999_999).await.unwrap_err().error_code(), 404);
-
-        // claim pada akun yang sudah terverifikasi harus gagal tanpa mengubah apa pun
-        assert_eq!(
-            users.claim_unverified_with_identity(s.id, "iss", "sub-evil").await.unwrap_err().error_code(),
-            403
-        );
-        assert!(users.find_by_identity("iss", "sub-evil").await.unwrap().is_none());
-        assert!(users.find_by_id(s.id).await.unwrap().unwrap().password_hash.is_empty());
-        assert_eq!(
-            users.claim_unverified_with_identity(squat.id, "iss", "sub-again").await.unwrap_err().error_code(),
-            403
-        );
-    }
-
-    #[sqlx::test(migrations = "./migrations_postgres")]
-    async fn auth_flow_postgres(opts: PgPoolOptions, conn: PgConnectOptions) {
-        let pg = opts
-            .connect_with(conn.options([("search_path", "application, public")]))
-            .await
-            .unwrap();
-        exercise(Pool::Postgres(pg)).await;
-    }
-
-    #[sqlx::test(migrations = false)]
-    async fn auth_flow_sqlite(pool: SqlitePool) {
-        crate::sqlite_migrator().run(&pool).await.unwrap();
-        exercise(Pool::SQLite(pool)).await;
     }
 }

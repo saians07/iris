@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-argus = { path = "../argus", features = ["log", "auth"] }
-async-trait = "0.1.92"
+argus = { path = "../argus", features = ["log"] }
+async-trait = { version = "0.1.92", optional = true }
 dotenvy = "0.15.7"
 jiff = "1.1"
 jiff-sqlx = { version = "1.0", features = ["postgres", "sqlite"] }
@@ -18,7 +18,12 @@ time = "0.3" # hanya untuk mengirim waktu lewat sea-query, lihat src/core/time.r
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 uuid = { version = "1.29.3", features = ["serde"] }
 
+[features]
+# Penyimpanan untuk `argus::auth`. Tanpa ini Argon2, OIDC, dan WebAuthn tidak ikut dikompilasi.
+auth = ["argus/auth", "dep:async-trait"]
+
 [dev-dependencies]
+argus = { path = "../argus", features = ["testing"] } # tes kontrak storage, lihat src/contract_tests.rs
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = "0.10"
 totp-rs = { version = "6", default-features = false, features = ["std"] }

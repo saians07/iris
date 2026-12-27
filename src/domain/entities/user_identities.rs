@@ -1,7 +1,7 @@
 use argus::errors::error::ArgusErr;
 use sea_query::{Alias, Expr, ExprTrait, Query, enum_def};
 
-use super::users::{User, UserIden, Users, revoke_sessions};
+use super::users::{User, UserIden, revoke_sessions};
 use crate::core::{database::Pool, time::DbTime};
 
 #[enum_def]
@@ -19,27 +19,31 @@ pub(crate) struct UserIdentities<'a> {
 }
 
 impl UserIdentities<'_> {
+    /// Satu statement: dengan dua query, ganti email yang commit di antaranya mengembalikan user
+    /// beremail baru lewat identitas yang sudah dilepas.
     pub async fn find_user(&self, issuer: &str, subject: &str) -> Result<Option<User>, ArgusErr> {
-        let q = Query::select()
-            .expr(Expr::cust("*"))
+        let owner = Query::select()
+            .column(UserIdentityIden::UserId)
             .from(Alias::new("user_identities"))
             .and_where(Expr::col(UserIdentityIden::Issuer).eq(issuer))
             .and_where(Expr::col(UserIdentityIden::Subject).eq(subject))
             .to_owned();
-
-        let identity: Option<UserIdentity> = self.pool.fetch_optional(&q).await?;
-        match identity {
-            Some(i) => Users { pool: self.pool }.find_by_id(i.user_id).await,
-            None => Ok(None),
-        }
+        let q = Query::select()
+            .expr(Expr::cust("*"))
+            .from(Alias::new("users"))
+            .and_where(Expr::col(UserIden::Id).in_subquery(owner))
+            .and_where(Expr::col(UserIden::DeletedAt).is_null())
+            .to_owned();
+        self.pool.fetch_optional(&q).await
     }
 
     /// Dibatasi UNIQUE(issuer, subject) dan UNIQUE(user_id, issuer) di database.
     /// Satu transaksi: password dikosongkan (akun menjadi SSO-only, sehingga password hasil
     /// pre-hijack tidak bisa dipakai lagi), identitas ditautkan, semua sesi dicabut, audit
     /// `user.link_sso` dicatat.
-    /// Gagal di tengah jalan = tidak ada perubahan sama sekali.
-    pub async fn link(&self, user_id: i64, issuer: &str, subject: &str) -> Result<(), ArgusErr> {
+    /// Gagal di tengah jalan = tidak ada perubahan sama sekali. `FORBIDDEN` bila email akun sudah
+    /// bukan `expected_email`: identitas pemegang email lama tidak boleh tertaut.
+    pub async fn link(&self, user_id: i64, expected_email: &str, issuer: &str, subject: &str) -> Result<(), ArgusErr> {
         let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
 
@@ -48,6 +52,7 @@ impl UserIdentities<'_> {
             .value(UserIden::PasswordHash, "")
             .value(UserIden::UpdatedAt, now)
             .and_where(Expr::col(UserIden::Id).eq(user_id))
+            .and_where(Expr::col(UserIden::Email).eq(expected_email))
             .and_where(Expr::col(UserIden::DeletedAt).is_null())
             .to_owned();
         if tx.execute(&wipe).await? != 1 {
@@ -198,55 +203,4 @@ fn insert_identity(user_id: i64, issuer: &str, subject: &str) -> sea_query::Inse
         ])
         .values_panic([user_id.into(), issuer.into(), subject.into(), DbTime::now().into()])
         .to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-
-    use super::*;
-    use crate::domain::{dtos::users::CreateUser, entities::users::Users};
-
-    async fn pool(opts: PgPoolOptions, conn: PgConnectOptions) -> Pool {
-        Pool::Postgres(
-            opts.connect_with(conn.options([("search_path", "application, public")]))
-                .await
-                .unwrap(),
-        )
-    }
-
-    #[sqlx::test(migrations = "./migrations_postgres")]
-    async fn sso_user_is_verified_and_findable_by_identity(opts: PgPoolOptions, conn: PgConnectOptions) {
-        let pool = pool(opts, conn).await;
-        let ids = UserIdentities { pool: &pool };
-        let u = ids.create_user_with_identity("n@corp.id", "N", "iss", "sub1").await.unwrap();
-        assert!(u.email_verified_at.is_some());
-        assert_eq!(ids.find_user("iss", "sub1").await.unwrap().unwrap().id, u.id);
-        assert!(ids.find_user("iss", "other").await.unwrap().is_none());
-    }
-
-    #[sqlx::test(migrations = "./migrations_postgres")]
-    async fn identity_uniqueness_enforced(opts: PgPoolOptions, conn: PgConnectOptions) {
-        let pool = pool(opts, conn).await;
-        let users = Users { pool: &pool };
-        let mk = |e: &str| CreateUser { email: e.into(), fullname: "x".into(), password_hash: "h".into() };
-        let a = users.create(mk("a@x.io"), None).await.unwrap();
-        let b = users.create(mk("b@x.io"), None).await.unwrap();
-        let ids = UserIdentities { pool: &pool };
-
-        ids.link(a.id, "iss", "sub").await.unwrap();
-        assert!(ids.link(b.id, "iss", "sub").await.is_err()); // (issuer, subject) sudah dipakai
-        assert!(ids.link(a.id, "iss", "sub2").await.is_err()); // user sudah punya identitas issuer ini
-        // email beda huruf besar = akun yang sama (UNIQUE lower(email) + lookup case-insensitive)
-        assert_eq!(users.find_by_email("A@X.IO").await.unwrap().unwrap().id, a.id);
-    }
-
-    #[sqlx::test(migrations = "./migrations_postgres")]
-    async fn failed_identity_insert_rolls_back_user(opts: PgPoolOptions, conn: PgConnectOptions) {
-        let pool = pool(opts, conn).await;
-        let ids = UserIdentities { pool: &pool };
-        ids.create_user_with_identity("a@corp.id", "A", "iss", "dup").await.unwrap();
-        assert!(ids.create_user_with_identity("b@corp.id", "B", "iss", "dup").await.is_err());
-        assert!(Users { pool: &pool }.find_by_email("b@corp.id").await.unwrap().is_none());
-    }
 }

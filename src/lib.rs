@@ -1,7 +1,10 @@
+#[cfg(feature = "auth")]
 pub mod auth;
-#[cfg(test)]
+#[cfg(all(test, feature = "auth"))]
 mod auth_race_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "auth"))]
+mod contract_tests;
+#[cfg(all(test, feature = "auth"))]
 mod hardening_tests;
 pub mod core;
 pub mod domain;
@@ -17,8 +20,9 @@ use sqlx::{
 
 pub use sqlx::migrate::MigrateError;
 
+#[cfg(feature = "auth")]
+use crate::auth::{IrisMfaStore, IrisRateLimiter, IrisTokenStore, IrisUserRepository};
 use crate::{
-    auth::{IrisMfaStore, IrisRateLimiter, IrisTokenStore, IrisUserRepository},
     core::database::Pool,
     core::enums::Backend,
     domain::entities::users::Users,
@@ -50,7 +54,10 @@ impl Iris {
     pub async fn users(&self) -> Users<'_> {
         Users { pool: &self.pool }
     }
+}
 
+#[cfg(feature = "auth")]
+impl Iris {
     /// Kembalikan `IrisUserRepository` untuk dinjeksikan ke `ArgusAuth`.
     pub fn user_repository(&self) -> IrisUserRepository {
         IrisUserRepository { pool: self.pool.clone() }

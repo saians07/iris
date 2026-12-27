@@ -87,6 +87,7 @@ pub(crate) async fn build_auth<S: TokenStore>(pool: &Pool, tokens: S) -> Auth<S>
             session_max_lifetime: StdDuration::from_secs(30 * 86400),
             audience: "race".into(),
             issuer: "race".into(),
+            internal_key: MFA_KEY.into(),
         },
         oidc: None,
         mfa: Some(argus::auth::MfaConfig::new(Arc::new(crate::auth::IrisMfaStore { pool: pool.clone() }), "Iris Test", MFA_KEY).unwrap()),
@@ -100,6 +101,9 @@ pub(crate) async fn build_auth<S: TokenStore>(pool: &Pool, tokens: S) -> Auth<S>
             l
         },
         max_concurrent_password_ops: 4,
+        max_public_password_ops_per_minute: u32::MAX,
+        sso_only: false,
+        on_alert: None,
         require_verified_email: false,
         email_verification_ttl: StdDuration::from_secs(600),
     };

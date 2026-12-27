@@ -137,10 +137,10 @@ async fn hardening(pool: Pool) {
     let t2 = auth.request_password_reset("sso@corp.id").await.unwrap().unwrap();
     let (r1, r2) = tokio::join!(auth.reset_password(&t1, pw), auth.reset_password(&t2, pw));
     assert!(r1.is_ok() ^ r2.is_ok(), "hanya satu token yang boleh menang");
-    assert_eq!(auth.reset_password(&t1, pw).await.unwrap_err().error_code(), 401);
+    assert_eq!(auth.reset_password(&t1, pw).await.err().unwrap().error_code(), 401);
     assert_eq!(count_event(&pool, "user.reset_password").await, 1);
     assert!(store.find("tr1").await.unwrap().unwrap().revoked);
-    assert!(auth.login("sso@corp.id", pw).await.is_ok());
+    assert!(auth.login("sso@corp.id", pw, None).await.is_ok());
     assert_eq!(repo.find_by_identity("iss", "sub-s").await.unwrap().unwrap().id, again.id);
     assert_eq!(users.find_by_id(again.id).await.unwrap().unwrap().email_verified_at, verified_at);
     // akun belum terverifikasi: reset sekaligus memverifikasi email
@@ -155,7 +155,7 @@ async fn hardening(pool: Pool) {
     // ganti password & email lewat stack asli
     let u = users.find_by_id(again.id).await.unwrap().unwrap();
     let pw2 = "another horse battery 43";
-    let at = auth.login("sso@corp.id", pw).await.unwrap().without_mfa().unwrap().access_token;
+    let at = auth.login("sso@corp.id", pw, None).await.unwrap().without_mfa().unwrap().access_token;
     assert_eq!(auth.change_password(&at, "salah-sekali", pw2, None).await.err().unwrap().error_code(), 401);
     let mine = auth.change_password(&at, pw, pw2, None).await.unwrap();
     assert!(auth.refresh(&mine.refresh_token).await.is_ok());
@@ -165,7 +165,7 @@ async fn hardening(pool: Pool) {
     assert_eq!(auth.request_email_change(&mine.access_token, pw2, "B@corp.id", Some(&proof)).await.unwrap_err().error_code(), 401, "bukti sekali pakai");
     assert!(auth.request_email_change(&mine.access_token, pw2, "B@corp.id", Some(&email_proof().await)).await.unwrap().is_none(), "sudah dipakai");
     assert_eq!(auth.confirm_email_change(&mine.access_token, &ce).await.unwrap().old_email, "sso@corp.id");
-    assert!(auth.login("moved@corp.id", pw2).await.is_ok());
+    assert!(auth.login("moved@corp.id", pw2, None).await.is_ok());
     assert!(repo.find_by_identity("iss", "sub-s").await.unwrap().is_none(), "SSO lama dilepas");
     let hash = users.find_by_id(u.id).await.unwrap().unwrap().password_hash;
     assert!(repo.change_email(u.id, "moved@corp.id", &hash, "B@corp.id").await.is_err(), "indeks unik");
@@ -184,13 +184,13 @@ async fn hardening(pool: Pool) {
     assert_eq!(limiter.hit("k", minute).await.unwrap(), 2);
     let mut codes = Vec::new();
     for _ in 0..12 {
-        codes.push(auth.login("nobody@corp.id", "wrong-password").await.err().unwrap().error_code());
+        codes.push(auth.login("nobody@corp.id", "wrong-password", None).await.err().unwrap().error_code());
     }
     assert_eq!(codes, [vec![401; 10], vec![429; 2]].concat());
 
     // verify_token_strict lewat database asli
-    let s1 = auth.login("moved@corp.id", pw2).await.unwrap().without_mfa().unwrap();
-    let s2 = auth.login("moved@corp.id", pw2).await.unwrap().without_mfa().unwrap();
+    let s1 = auth.login("moved@corp.id", pw2, None).await.unwrap().without_mfa().unwrap();
+    let s2 = auth.login("moved@corp.id", pw2, None).await.unwrap().without_mfa().unwrap();
     assert_eq!(auth.verify_token_strict(&s1.access_token).await.unwrap().sub, u.id);
     auth.logout(&s1.refresh_token).await.unwrap();
     assert_eq!(auth.verify_token_strict(&s1.access_token).await.unwrap_err().error_code(), 401);
@@ -375,7 +375,7 @@ async fn mfa_and_offboarding(pool: Pool) {
     auth.register(mail, pw, "M").await.unwrap();
     let uid = users.find_by_email(mail).await.unwrap().unwrap().id;
     users.mark_email_verified(uid).await.unwrap();
-    let at = auth.login(mail, pw).await.unwrap().without_mfa().unwrap().access_token;
+    let at = auth.login(mail, pw, None).await.unwrap().without_mfa().unwrap().access_token;
 
     let proof = argus::auth::MfaProof { token: auth.request_email_proof(&at, pw).await.unwrap().token, response: argus::auth::MfaResponse::Email };
     let e = auth.begin_totp_enrollment(&at, pw, Some(&proof)).await.unwrap();
@@ -393,7 +393,7 @@ async fn mfa_and_offboarding(pool: Pool) {
     // satu kode dipakai paralel di 8 challenge berbeda -> tepat satu yang lolos
     let mut tokens = Vec::new();
     for _ in 0..8 {
-        let LoginOutcome::MfaRequired(c) = auth.login(mail, pw).await.unwrap() else { panic!("MFA dilewati") };
+        let LoginOutcome::MfaRequired(c) = auth.login(mail, pw, None).await.unwrap() else { panic!("MFA dilewati") };
         tokens.push(c.token);
     }
     // dihitung sekali: login di atas bisa melewati pergantian kode 30 detik
@@ -413,7 +413,7 @@ async fn mfa_and_offboarding(pool: Pool) {
     // satu kode pemulihan, juga paralel
     let mut tasks = Vec::new();
     for _ in 0..8 {
-        let LoginOutcome::MfaRequired(c) = auth.login(mail, pw).await.unwrap() else { panic!("MFA dilewati") };
+        let LoginOutcome::MfaRequired(c) = auth.login(mail, pw, None).await.unwrap() else { panic!("MFA dilewati") };
         let proof = MfaProof { token: c.token, response: MfaResponse::RecoveryCode { code: done.recovery_codes[0].clone() } };
         let auth = auth.clone();
         tasks.push(tokio::spawn(async move { auth.complete_mfa(&proof).await.is_ok() }));
@@ -475,3 +475,95 @@ async fn mfa_and_offboarding_sqlite(pool: SqlitePool) {
     crate::sqlite_migrator().run(&pool).await.unwrap();
     mfa_and_offboarding(Pool::SQLite(pool)).await;
 }
+
+async fn purging_unverified_accounts(pool: Pool) {
+    let (repo, store) = (IrisUserRepository { pool: pool.clone() }, IrisTokenStore { pool: pool.clone() });
+    let users = Users { pool: &pool };
+    let day = std::time::Duration::from_secs(86400);
+    let age = async |id: i64, days: i64| {
+        let at = Timestamp::now() - SignedDuration::from_hours(days * 24);
+        match &pool {
+            Pool::Postgres(p) => {
+                sqlx::query("UPDATE users SET created_at = $1 WHERE id = $2").bind(jiff_sqlx::Timestamp::from(at)).bind(id).execute(p).await.unwrap();
+            }
+            Pool::SQLite(p) => {
+                sqlx::query("UPDATE users SET created_at = ? WHERE id = ?").bind(format!("{at:.9}")).bind(id).execute(p).await.unwrap();
+            }
+        }
+    };
+    let make = async |name: &str, days: i64| {
+        let id = repo.create(&format!("{name}@corp.id"), "N", "h").await.unwrap().id;
+        age(id, days).await;
+        id
+    };
+    let exp = Timestamp::now() + SignedDuration::from_hours(24);
+
+    let fresh = make("baru", 6).await;
+    let verified = make("verified", 30).await;
+    users.mark_email_verified(verified).await.unwrap();
+    let blocked = make("blocked", 30).await;
+    users.offboard(blocked, None).await.unwrap();
+    let signed_in = make("dipakai", 30).await;
+    store.store(signed_in, "hidup", exp, "th", exp).await.unwrap();
+    let logged_out = make("keluar", 30).await;
+    store.store(logged_out, "mati", exp, "tm", exp).await.unwrap();
+    store.revoke_family("mati").await.unwrap();
+    // lebih dari satu tahap
+    let mut stale = vec![logged_out];
+    for i in 0..205 {
+        stale.push(make(&format!("lama{i}"), 8).await);
+    }
+
+    assert!(repo.purge_unverified(day - std::time::Duration::from_secs(1)).await.is_err());
+    assert_eq!(repo.purge_unverified(day * 7).await.unwrap(), stale.len() as u64);
+    assert_eq!(repo.purge_unverified(day * 7).await.unwrap(), 0);
+    for id in [fresh, verified, blocked, signed_in] {
+        assert!(repo.find_by_id(id).await.unwrap().is_some(), "{id}");
+    }
+    for id in &stale {
+        assert!(repo.find_by_id(*id).await.unwrap().is_none(), "{id}");
+    }
+    assert_eq!(count_event(&pool, "user.delete").await, stale.len() as i64);
+    assert!(repo.create("lama0@corp.id", "N", "h").await.is_ok(), "alamatnya bisa didaftarkan lagi");
+}
+
+async fn taking_over_an_unverified_address(pool: Pool) {
+    let (repo, store) = (IrisUserRepository { pool: pool.clone() }, IrisTokenStore { pool: pool.clone() });
+    let me = repo.create_with_identity("a@corp.id", "A", "iss", "s").await.unwrap();
+    assert!(repo.reset_password(me.id, "a@corp.id", "", "h").await.unwrap());
+    let holder = repo.create("New@corp.id", "X", "x").await.unwrap();
+    let exp = Timestamp::now() + SignedDuration::from_hours(24);
+    store.store(holder.id, "f", exp, "t", exp).await.unwrap();
+
+    assert!(!repo.change_email(me.id, "a@corp.id", "bukan", "new@corp.id").await.unwrap());
+    assert!(repo.find_by_id(holder.id).await.unwrap().is_some(), "dibatalkan bersama penggantiannya");
+    assert_eq!(count_event(&pool, "user.delete").await, 0);
+
+    assert!(repo.change_email(me.id, "a@corp.id", "h", "new@corp.id").await.unwrap());
+    assert!(repo.find_by_id(holder.id).await.unwrap().is_none());
+    assert!(!store.is_family_active("f", holder.id).await.unwrap());
+    assert_eq!(count_event(&pool, "user.delete").await, 1);
+    assert_eq!(count_event(&pool, "user.change_email").await, 1);
+}
+
+macro_rules! on_both {
+    ($($check:ident),*) => {$(
+        mod $check {
+            use super::*;
+
+            #[sqlx::test(migrations = "./migrations_postgres")]
+            async fn postgres(opts: PgPoolOptions, conn: PgConnectOptions) {
+                let pg = opts.connect_with(conn.options([("search_path", "application, public")])).await.unwrap();
+                super::$check(Pool::Postgres(pg)).await;
+            }
+
+            #[sqlx::test(migrations = false)]
+            async fn sqlite(pool: SqlitePool) {
+                crate::sqlite_migrator().run(&pool).await.unwrap();
+                super::$check(Pool::SQLite(pool)).await;
+            }
+        }
+    )*};
+}
+
+on_both!(purging_unverified_accounts, taking_over_an_unverified_address);

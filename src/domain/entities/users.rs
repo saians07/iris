@@ -1,5 +1,5 @@
 use argus::errors::error::ArgusErr;
-use sea_query::{Alias, DeleteStatement, Expr, ExprTrait, Func, Query, UpdateStatement, enum_def};
+use sea_query::{Alias, Cond, DeleteStatement, Expr, ExprTrait, Func, Query, UpdateStatement, enum_def};
 
 use crate::{
     core::{
@@ -199,7 +199,11 @@ impl Users<'_> {
 
     /// Ganti email yang sudah dibuktikan pemiliknya, bersyarat pada email dan hash password saat ini.
     /// Identitas SSO dilepas (milik pemegang email lama) dan semua sesi dicabut di transaksi yang
-    /// sama. Email milik akun lain menghasilkan error dari indeks unik.
+    /// sama.
+    ///
+    /// Akun lain yang memegang `new_email` dihapus (seperti `delete`) di transaksi yang sama bila aktif dan
+    /// belum terverifikasi: kalau tidak, siapa pun bisa memblokir sebuah alamat dengan mendaftarkannya.
+    /// Selain itu email milik akun lain menghasilkan error dari indeks unik.
     pub async fn change_email(
         &self,
         id: i64,
@@ -216,7 +220,7 @@ impl Users<'_> {
             .and_where(Expr::col(UserIden::Email).eq(expected_email))
             .and_where(Expr::col(UserIden::PasswordHash).eq(expected_hash))
             .to_owned();
-        self.update_active(q, id, "user.change_email", Also::RevokeSessionsAndUnlinkSso).await
+        self.update_active(q, id, "user.change_email", Also::TakeEmail(new_email)).await
     }
 
     /// Jalankan `q` untuk satu user aktif beserta auditnya dalam satu transaksi. `false` tanpa
@@ -226,13 +230,25 @@ impl Users<'_> {
         mut q: UpdateStatement,
         id: i64,
         event: &'static str,
-        also: Also,
+        also: Also<'_>,
     ) -> Result<bool, ArgusErr> {
         let now = DbTime::now();
         q.and_where(Expr::col(UserIden::Id).eq(id))
             .and_where(Expr::col(UserIden::IsActive).eq(true))
             .and_where(Expr::col(UserIden::DeletedAt).is_null());
         let mut tx = self.pool.begin().await?;
+        if let Also::TakeEmail(email) = also {
+            // Sebelum `q`, karena indeks uniknya diperiksa per statement. Batal bersama `q`.
+            let mut holder = soft_delete(now);
+            holder
+                .and_where(Expr::expr(Func::lower(Expr::col(UserIden::Email))).eq(Func::lower(Expr::val(email))))
+                .and_where(Expr::col(UserIden::Id).ne(id))
+                .and_where(Expr::col(UserIden::IsActive).eq(true))
+                .and_where(Expr::col(UserIden::EmailVerifiedAt).is_null());
+            if let Some(u) = tx.fetch_optional::<_, User>(&holder).await? {
+                clean_up_deleted(&mut tx, u.id, None, now).await?;
+            }
+        }
         if tx.execute(&q).await? == 0 {
             tx.rollback().await?;
             return Ok(false);
@@ -248,7 +264,7 @@ impl Users<'_> {
             .values_panic([Expr::cust("NULL"), event.into(), id.into(), now.into()])
             .to_owned();
         tx.execute(&audit).await?;
-        if matches!(also, Also::RevokeSessionsAndUnlinkSso) {
+        if matches!(also, Also::TakeEmail(_)) {
             tx.execute(&unlink_sso(id)).await?;
         }
         if !matches!(also, Also::Nothing) {
@@ -400,56 +416,108 @@ impl Users<'_> {
     pub async fn delete(&self, id: i64, actor: Option<i64>) -> Result<User, ArgusErr> {
         let now = DbTime::now();
 
-        let soft_delete = Query::update()
-            .table(Alias::new("users"))
-            .value(UserIden::DeletedAt, now)
-            .value(UserIden::UpdatedAt, now)
-            .and_where(Expr::col(UserIden::Id).eq(id))
-            .and_where(Expr::col(UserIden::DeletedAt).is_null())
-            .returning_all()
-            .to_owned();
-
-        let audit = Query::insert()
-            .into_table(Alias::new("audit_logs"))
-            .columns([
-                Alias::new("actor_id"),
-                Alias::new("event"),
-                Alias::new("ref_id"),
-                Alias::new("created_at"),
-            ])
-            .values_panic([
-                match actor { Some(id) => id.into(), None => Expr::cust("NULL") },
-                "user.delete".into(),
-                id.into(),
-                now.into(),
-            ])
-            .to_owned();
-
+        let mut q = soft_delete(now);
+        q.and_where(Expr::col(UserIden::Id).eq(id));
         let mut tx = self.pool.begin().await?;
-
-        let user: User = tx
-            .fetch_optional(&soft_delete)
-            .await?
-            .ok_or(ArgusErr::NOTFOUND)?;
-
-        tx.execute(&audit).await?;
-
-        // Lepas identitas SSO supaya pemiliknya bisa membuat akun baru; akun lama tetap tersimpan.
-        tx.execute(&unlink_sso(id)).await?;
-        tx.execute(&delete_mfa_factors(id)).await?;
-        revoke_sessions(&mut tx, id, now).await?;
-
+        let user: User = tx.fetch_optional(&q).await?.ok_or(ArgusErr::NOTFOUND)?;
+        clean_up_deleted(&mut tx, id, actor, now).await?;
         tx.commit().await?;
-
         Ok(user)
+    }
+
+    /// Hapus (seperti `delete`) akun aktif yang didaftarkan lebih dari `older_than` lalu, tetapi emailnya
+    /// tidak pernah diverifikasi dan tidak punya sesi. Minimal 1 hari, supaya tautan verifikasi yang
+    /// masih berlaku tidak mati. Mengembalikan jumlah akun yang dihapus.
+    ///
+    /// Hanya untuk aplikasi yang mewajibkan verifikasi email: di aplikasi lain, akun yang dipakai
+    /// tanpa verifikasi ikut terhapus begitu sesinya berakhir.
+    pub async fn purge_unverified(&self, older_than: std::time::Duration) -> Result<u64, ArgusErr> {
+        if older_than < std::time::Duration::from_secs(86400) {
+            return Err(ArgusErr::operation_ori("purge_unverified: older_than must be at least 1 day"));
+        }
+        let cutoff = jiff::Timestamp::now()
+            .checked_sub(older_than)
+            .map_err(|e| ArgusErr::operation("purge_unverified: older_than is too large", e))?;
+        let mut purged = 0;
+        loop {
+            // Bertahap, supaya pembersihan besar tidak menahan kunci lama-lama.
+            const BATCH: u64 = 200;
+            let now = DbTime::now();
+            let live = Query::select()
+                .column(Alias::new("user_id"))
+                .from(Alias::new("refresh_families"))
+                .and_where(Expr::col(Alias::new("revoked_at")).is_null())
+                .and_where(Expr::col(Alias::new("expires_at")).gt(now))
+                .to_owned();
+            let stale = Cond::all()
+                .add(Expr::col(UserIden::IsActive).eq(true))
+                .add(Expr::col(UserIden::EmailVerifiedAt).is_null())
+                .add(Expr::col(UserIden::DeletedAt).is_null())
+                .add(Expr::col(UserIden::CreatedAt).lt(DbTime(cutoff)))
+                .add(Expr::col(UserIden::Id).not_in_subquery(live));
+            let batch = Query::select()
+                .column(UserIden::Id)
+                .from(Alias::new("users"))
+                .cond_where(stale.clone())
+                .limit(BATCH)
+                .to_owned();
+            let mut q = soft_delete(now);
+            // Syaratnya diulang di luar subquery: akun yang diverifikasi bersamaan tidak boleh terhapus.
+            q.and_where(Expr::col(UserIden::Id).in_subquery(batch)).cond_where(stale);
+            let mut tx = self.pool.begin().await?;
+            let gone: Vec<User> = tx.fetch_all(&q).await?;
+            for u in &gone {
+                clean_up_deleted(&mut tx, u.id, None, now).await?;
+            }
+            tx.commit().await?;
+            purged += gone.len() as u64;
+            if (gone.len() as u64) < BATCH {
+                return Ok(purged);
+            }
+        }
     }
 }
 
 /// Yang ikut dikerjakan `update_active` di transaksi yang sama.
-enum Also {
+enum Also<'a> {
     Nothing,
     RevokeSessions,
-    RevokeSessionsAndUnlinkSso,
+    /// Hapus akun aktif belum terverifikasi yang memegang alamat ini, lepas identitas SSO, dan cabut sesi.
+    TakeEmail(&'a str),
+}
+
+fn soft_delete(now: DbTime) -> UpdateStatement {
+    Query::update()
+        .table(Alias::new("users"))
+        .value(UserIden::DeletedAt, now)
+        .value(UserIden::UpdatedAt, now)
+        .and_where(Expr::col(UserIden::DeletedAt).is_null())
+        .returning_all()
+        .to_owned()
+}
+
+/// Audit dan pembersihan setelah `soft_delete`. Identitas SSO dilepas supaya pemiliknya bisa membuat akun
+/// baru; akun lama tetap tersimpan.
+async fn clean_up_deleted(tx: &mut Tx, id: i64, actor: Option<i64>, now: DbTime) -> Result<(), ArgusErr> {
+    let audit = Query::insert()
+        .into_table(Alias::new("audit_logs"))
+        .columns([
+            Alias::new("actor_id"),
+            Alias::new("event"),
+            Alias::new("ref_id"),
+            Alias::new("created_at"),
+        ])
+        .values_panic([
+            match actor { Some(id) => id.into(), None => Expr::cust("NULL") },
+            "user.delete".into(),
+            id.into(),
+            now.into(),
+        ])
+        .to_owned();
+    tx.execute(&audit).await?;
+    tx.execute(&unlink_sso(id)).await?;
+    tx.execute(&delete_mfa_factors(id)).await?;
+    revoke_sessions(tx, id, now).await
 }
 
 fn set_password(expected_hash: &str, new_hash: &str) -> UpdateStatement {

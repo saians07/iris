@@ -70,6 +70,8 @@ Untuk orang yang keluar, panggil `ArgusAuth::offboard_user`. Jangan pakai `users
 
 `iris.rate_limiter()` menyimpan hitungan login dan email di tabel `auth_rate_limits`, sehingga berlaku untuk semua instance. Jalankan `rate_limiter().purge_expired()` dan `token_store().purge_expired()` berkala (cron).
 
+`user_repository().purge_unverified(older_than)` menghapus (soft delete) akun aktif yang emailnya tidak pernah diverifikasi dan tidak punya sesi, minimal berumur 1 hari. Jadwalkan juga, tetapi hanya bila aplikasi memakai `require_verified_email`: tanpa itu, akun yang dipakai tanpa verifikasi ikut terhapus.
+
 ## Tracing
 
 IRIS uses [`argus`](https://github.com/saians07/argus) for structured logging. Initialize the tracer at the start of your binary:

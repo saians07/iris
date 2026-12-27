@@ -46,6 +46,14 @@ pub struct IrisUserRepository {
     pub(crate) pool: Pool,
 }
 
+impl IrisUserRepository {
+    /// Hapus akun lama yang emailnya tidak pernah diverifikasi. Panggil berkala (cron), hanya di aplikasi
+    /// yang memakai `require_verified_email`. Lihat `Users::purge_unverified`.
+    pub async fn purge_unverified(&self, older_than: std::time::Duration) -> Result<u64, ArgusErr> {
+        Users { pool: &self.pool }.purge_unverified(older_than).await
+    }
+}
+
 #[async_trait]
 impl UserRepository for IrisUserRepository {
     async fn find_by_id(&self, id: i64) -> Result<Option<AuthUser>, ArgusErr> {

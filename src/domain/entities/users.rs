@@ -139,10 +139,17 @@ impl Users<'_> {
         Ok(true)
     }
 
-    /// Ganti password hanya jika hash saat ini masih `expected_hash` dan akun aktif; email ikut
+    /// Ganti password hanya jika email dan hash saat ini masih `expected_email` dan `expected_hash`, dan
+    /// akun aktif: tautan reset di kotak masuk lama tidak boleh menang atas ganti email. Email ikut
     /// ditandai terverifikasi (tanggal verifikasi yang sudah ada dipertahankan). `false` = tidak ada
     /// perubahan. Semua sesi dicabut di transaksi yang sama.
-    pub async fn reset_password(&self, id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {
+    pub async fn reset_password(
+        &self,
+        id: i64,
+        expected_email: &str,
+        expected_hash: &str,
+        new_hash: &str,
+    ) -> Result<bool, ArgusErr> {
         let now = DbTime::now();
         let mut tx = self.pool.begin().await?;
 
@@ -155,6 +162,7 @@ impl Users<'_> {
             )
             .value(UserIden::UpdatedAt, now)
             .and_where(Expr::col(UserIden::Id).eq(id))
+            .and_where(Expr::col(UserIden::Email).eq(expected_email))
             .and_where(Expr::col(UserIden::PasswordHash).eq(expected_hash))
             .and_where(Expr::col(UserIden::IsActive).eq(true))
             .and_where(Expr::col(UserIden::DeletedAt).is_null())

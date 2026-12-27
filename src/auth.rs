@@ -105,8 +105,14 @@ impl UserRepository for IrisUserRepository {
         Users { pool: &self.pool }.verify_email_with_password(user_id, password_hash).await
     }
 
-    async fn reset_password(&self, user_id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {
-        Users { pool: &self.pool }.reset_password(user_id, expected_hash, new_hash).await
+    async fn reset_password(
+        &self,
+        user_id: i64,
+        expected_email: &str,
+        expected_hash: &str,
+        new_hash: &str,
+    ) -> Result<bool, ArgusErr> {
+        Users { pool: &self.pool }.reset_password(user_id, expected_email, expected_hash, new_hash).await
     }
 
     async fn replace_password_hash(&self, user_id: i64, expected_hash: &str, new_hash: &str) -> Result<bool, ArgusErr> {

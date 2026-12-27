@@ -53,6 +53,7 @@ impl UserIdentities<'_> {
             .value(UserIden::UpdatedAt, now)
             .and_where(Expr::col(UserIden::Id).eq(user_id))
             .and_where(Expr::col(UserIden::Email).eq(expected_email))
+            .and_where(Expr::col(UserIden::IsActive).eq(true))
             .and_where(Expr::col(UserIden::DeletedAt).is_null())
             .to_owned();
         if tx.execute(&wipe).await? != 1 {
@@ -86,7 +87,7 @@ impl UserIdentities<'_> {
     /// Ambil alih akun yang emailnya belum terverifikasi (satu transaksi, tidak ada perubahan
     /// parsial): password dikosongkan, email ditandai terverifikasi, identitas ditautkan, dan semua
     /// sesi dicabut.
-    /// `FORBIDDEN` jika akun tidak ada / sudah terverifikasi / sudah dihapus.
+    /// `FORBIDDEN` jika akun tidak ada / nonaktif / sudah terverifikasi / sudah dihapus.
     pub async fn claim_unverified(
         &self,
         user_id: i64,
@@ -103,6 +104,7 @@ impl UserIdentities<'_> {
             .value(UserIden::UpdatedAt, now)
             .and_where(Expr::col(UserIden::Id).eq(user_id))
             .and_where(Expr::col(UserIden::EmailVerifiedAt).is_null())
+            .and_where(Expr::col(UserIden::IsActive).eq(true))
             .and_where(Expr::col(UserIden::DeletedAt).is_null())
             .to_owned();
         if tx.execute(&claim).await? != 1 {

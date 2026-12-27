@@ -94,6 +94,7 @@ pub(crate) async fn build_auth<S: TokenStore>(pool: &Pool, tokens: S) -> Auth<S>
         rate_limits: {
             // limiter asli lewat DB; cooldown email dimatikan agar tes bisa meminta berulang
             let mut l = RateLimits::new(Arc::new(IrisRateLimiter { pool: pool.clone() }));
+            l.email_verification_max = u32::MAX;
             l.email.max = u32::MAX;
             l.email_daily.max = u32::MAX;
             l

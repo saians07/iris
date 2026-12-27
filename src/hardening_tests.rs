@@ -145,11 +145,12 @@ async fn hardening(pool: Pool) {
     assert_eq!(users.find_by_id(again.id).await.unwrap().unwrap().email_verified_at, verified_at);
     // akun belum terverifikasi: reset sekaligus memverifikasi email
     let pend = repo.create("pend@corp.id", "P", "old").await.unwrap();
-    assert!(!repo.reset_password(pend.id, "salah", "new").await.unwrap());
-    assert!(repo.reset_password(pend.id, "old", "new").await.unwrap());
+    assert!(!repo.reset_password(pend.id, "pend@corp.id", "salah", "new").await.unwrap());
+    assert!(!repo.reset_password(pend.id, "lama@corp.id", "old", "new").await.unwrap(), "email sudah berganti");
+    assert!(repo.reset_password(pend.id, "pend@corp.id", "old", "new").await.unwrap());
     assert!(repo.find_by_id(pend.id).await.unwrap().unwrap().email_verified);
     users.update(pend.id, off(false), None).await.unwrap();
-    assert!(!repo.reset_password(pend.id, "new", "newer").await.unwrap(), "nonaktif");
+    assert!(!repo.reset_password(pend.id, "pend@corp.id", "new", "newer").await.unwrap(), "nonaktif");
 
     // ganti password & email lewat stack asli
     let u = users.find_by_id(again.id).await.unwrap().unwrap();
@@ -158,9 +159,11 @@ async fn hardening(pool: Pool) {
     assert_eq!(auth.change_password(&at, "salah-sekali", pw2, None).await.err().unwrap().error_code(), 401);
     let mine = auth.change_password(&at, pw, pw2, None).await.unwrap();
     assert!(auth.refresh(&mine.refresh_token).await.is_ok());
-    let proof = argus::auth::MfaProof { token: auth.request_email_proof(&mine.access_token, pw2).await.unwrap().token, response: argus::auth::MfaResponse::Email };
+    let email_proof = async || argus::auth::MfaProof { token: auth.request_email_proof(&mine.access_token, pw2).await.unwrap().token, response: argus::auth::MfaResponse::Email };
+    let proof = email_proof().await;
     let ce = auth.request_email_change(&mine.access_token, pw2, "moved@corp.id", Some(&proof)).await.unwrap().unwrap();
-    assert!(auth.request_email_change(&mine.access_token, pw2, "B@corp.id", Some(&proof)).await.unwrap().is_none(), "sudah dipakai");
+    assert_eq!(auth.request_email_change(&mine.access_token, pw2, "B@corp.id", Some(&proof)).await.unwrap_err().error_code(), 401, "bukti sekali pakai");
+    assert!(auth.request_email_change(&mine.access_token, pw2, "B@corp.id", Some(&email_proof().await)).await.unwrap().is_none(), "sudah dipakai");
     assert_eq!(auth.confirm_email_change(&mine.access_token, &ce).await.unwrap().old_email, "sso@corp.id");
     assert!(auth.login("moved@corp.id", pw2).await.is_ok());
     assert!(repo.find_by_identity("iss", "sub-s").await.unwrap().is_none(), "SSO lama dilepas");

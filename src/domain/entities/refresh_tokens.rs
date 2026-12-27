@@ -77,6 +77,18 @@ impl RefreshTokens<'_> {
             .to_owned();
         tx.execute(&family).await?;
 
+        // Family yang sudah ada bisa milik user lain: INSERT di atas diam-diam dilewati.
+        let own_family = Query::select()
+            .column(RefreshFamilyIden::Id)
+            .from(Alias::new("refresh_families"))
+            .and_where(Expr::col(RefreshFamilyIden::Id).eq(family_id))
+            .and_where(Expr::col(RefreshFamilyIden::UserId).eq(user_id))
+            .to_owned();
+        if tx.fetch_optional::<_, (String,)>(&own_family).await?.is_none() {
+            tx.rollback().await?;
+            return Err(ArgusErr::UNAUTHENTICATED);
+        }
+
         // Kunci baris user sampai commit, supaya sesi baru tidak lolos dari deaktivasi yang sedang
         // berjalan: deaktivasi yang lebih dulu membuat cek ini gagal, yang belakangan menunggu
         // lalu melihat (dan mencabut) family ini. Di SQLite kuncinya sudah dipegang INSERT di atas.

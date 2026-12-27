@@ -234,12 +234,12 @@ impl RefreshTokens<'_> {
         Ok(n)
     }
 
-    /// Family dikenal, belum dicabut, dan belum lewat umur absolutnya.
-    pub async fn is_family_active(&self, family_id: &str) -> Result<bool, ArgusErr> {
+    /// Family dikenal, milik `user_id`, belum dicabut, dan belum lewat umur absolutnya.
+    pub async fn is_family_active(&self, family_id: &str, user_id: i64) -> Result<bool, ArgusErr> {
         Ok(self
             .family(family_id)
             .await?
-            .is_some_and(|f| f.revoked_at.is_none() && f.expires_at.to_jiff() > Timestamp::now()))
+            .is_some_and(|f| f.user_id == user_id && f.revoked_at.is_none() && f.expires_at.to_jiff() > Timestamp::now()))
     }
 
     /// Family yang tidak dikenal dianggap belum dicabut.

@@ -62,8 +62,8 @@ impl TokenStore for Blind {
     async fn revoke_all_for_user(&self, u: i64) -> Result<(), ArgusErr> {
         self.0.revoke_all_for_user(u).await
     }
-    async fn is_family_active(&self, f: &str) -> Result<bool, ArgusErr> {
-        self.0.is_family_active(f).await
+    async fn is_family_active(&self, f: &str, user_id: i64) -> Result<bool, ArgusErr> {
+        self.0.is_family_active(f, user_id).await
     }
     async fn is_family_revoked(&self, _: &str) -> Result<bool, ArgusErr> {
         Ok(false)

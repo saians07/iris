@@ -214,8 +214,8 @@ impl TokenStore for IrisTokenStore {
         RefreshTokens { pool: &self.pool }.is_family_revoked(family_id).await
     }
 
-    async fn is_family_active(&self, family_id: &str) -> Result<bool, ArgusErr> {
-        RefreshTokens { pool: &self.pool }.is_family_active(family_id).await
+    async fn is_family_active(&self, family_id: &str, user_id: i64) -> Result<bool, ArgusErr> {
+        RefreshTokens { pool: &self.pool }.is_family_active(family_id, user_id).await
     }
 }
 

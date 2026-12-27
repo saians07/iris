@@ -158,8 +158,9 @@ async fn hardening(pool: Pool) {
     assert_eq!(auth.change_password(&at, "salah-sekali", pw2, None).await.err().unwrap().error_code(), 401);
     let mine = auth.change_password(&at, pw, pw2, None).await.unwrap();
     assert!(auth.refresh(&mine.refresh_token).await.is_ok());
-    let ce = auth.request_email_change(&mine.access_token, pw2, "moved@corp.id", None).await.unwrap().unwrap();
-    assert!(auth.request_email_change(&mine.access_token, pw2, "B@corp.id", None).await.unwrap().is_none(), "sudah dipakai");
+    let proof = argus::auth::MfaProof { token: auth.request_email_proof(&mine.access_token, pw2).await.unwrap().token, response: argus::auth::MfaResponse::Email };
+    let ce = auth.request_email_change(&mine.access_token, pw2, "moved@corp.id", Some(&proof)).await.unwrap().unwrap();
+    assert!(auth.request_email_change(&mine.access_token, pw2, "B@corp.id", Some(&proof)).await.unwrap().is_none(), "sudah dipakai");
     assert_eq!(auth.confirm_email_change(&mine.access_token, &ce).await.unwrap().old_email, "sso@corp.id");
     assert!(auth.login("moved@corp.id", pw2).await.is_ok());
     assert!(repo.find_by_identity("iss", "sub-s").await.unwrap().is_none(), "SSO lama dilepas");
@@ -195,9 +196,9 @@ async fn hardening(pool: Pool) {
     assert_eq!(auth.verify_token_strict(&s2.access_token).await.unwrap_err().error_code(), 401);
     users.update(u.id, off(true), None).await.unwrap();
     assert!(auth.verify_token_strict(&s2.access_token).await.is_err(), "tidak hidup lagi");
-    assert!(!store.is_family_active("tidak-ada").await.unwrap());
+    assert!(!store.is_family_active("tidak-ada", b.id).await.unwrap());
     store.store(b.id, "lewat", Timestamp::now() - SignedDuration::from_secs(5), "tx1", exp).await.unwrap();
-    assert!(!store.is_family_active("lewat").await.unwrap());
+    assert!(!store.is_family_active("lewat", b.id).await.unwrap());
     assert_eq!(store.purge_expired().await.unwrap(), 1);
 
     // ban IP bertahan di database dan tidak ikut terhapus oleh purge
@@ -373,7 +374,8 @@ async fn mfa_and_offboarding(pool: Pool) {
     users.mark_email_verified(uid).await.unwrap();
     let at = auth.login(mail, pw).await.unwrap().without_mfa().unwrap().access_token;
 
-    let e = auth.begin_totp_enrollment(&at, pw, None).await.unwrap();
+    let proof = argus::auth::MfaProof { token: auth.request_email_proof(&at, pw).await.unwrap().token, response: argus::auth::MfaResponse::Email };
+    let e = auth.begin_totp_enrollment(&at, pw, Some(&proof)).await.unwrap();
     let done = auth.finish_totp_enrollment(&at, &e.token, &totp_code(&e.secret), "HP").await.unwrap();
     assert_eq!(auth.verify_token_strict(&at).await.unwrap_err().error_code(), 401, "sesi lama dicabut");
     let at = done.session.unwrap().access_token;
@@ -386,10 +388,16 @@ async fn mfa_and_offboarding(pool: Pool) {
     rewind().await;
 
     // satu kode dipakai paralel di 8 challenge berbeda -> tepat satu yang lolos
-    let mut tasks = Vec::new();
+    let mut tokens = Vec::new();
     for _ in 0..8 {
         let LoginOutcome::MfaRequired(c) = auth.login(mail, pw).await.unwrap() else { panic!("MFA dilewati") };
-        let proof = MfaProof { token: c.token, response: MfaResponse::Totp { code: totp_code(&e.secret) } };
+        tokens.push(c.token);
+    }
+    // dihitung sekali: login di atas bisa melewati pergantian kode 30 detik
+    let code = totp_code(&e.secret);
+    let mut tasks = Vec::new();
+    for token in tokens {
+        let proof = MfaProof { token, response: MfaResponse::Totp { code: code.clone() } };
         let auth = auth.clone();
         tasks.push(tokio::spawn(async move { auth.complete_mfa(&proof).await.is_ok() }));
     }

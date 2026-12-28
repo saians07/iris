@@ -5,5 +5,5 @@ CREATE TABLE application.role_permissions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at TIMESTAMPTZ,
-    PRIMARY KEY (role_id, permission_id),
+    PRIMARY KEY (role_id, permission_id)
 );

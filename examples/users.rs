@@ -34,7 +34,7 @@ async fn main() -> Result<(), ArgusErr> {
                 fullname: "Budi Santoso".to_string(),
                 password_hash: "$argon2id$...".to_string(), // hash dari password asli
             },
-            1,
+            Some(1),
         )
         .await?;
 
@@ -58,14 +58,14 @@ async fn main() -> Result<(), ArgusErr> {
                 fullname: Some("Budi Santoso Wijaya".to_string()),
                 is_active: None,
             },
-            1,
+            Some(1),
         )
         .await?;
 
     argus::log_info!("Nama diperbarui: {}", updated.fullname);
 
     // --- Soft delete ---
-    let deleted = users.delete(new_user.id, 1).await?;
+    let deleted = users.delete(new_user.id, Some(1)).await?;
     argus::log_info!("User dihapus: id={}", deleted.id);
 
     Ok(())

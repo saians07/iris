@@ -1,17 +1,29 @@
 [package]
 name = "iris"
-version = "0.1.0"
+version = "0.9.0"
 edition = "2024"
 
 [dependencies]
-argus = { git = "https://github.com/saians07/argus.git", version = "0.1", features = ["log"] }
-async-trait = "0.1.92"
-chrono = "0.4.45"
+argus = { path = "../argus", features = ["log"] }
+async-trait = { version = "0.1.92", optional = true }
 dotenvy = "0.15.7"
-sea-query = { version = "1.0", default-features = false, features = ["derive", "backend-postgres", "backend-sqlite", "with-chrono"] }
+jiff = "1.1"
+jiff-sqlx = { version = "1.0", features = ["postgres", "sqlite"] }
+sea-query = { version = "1.0", default-features = false, features = ["derive", "backend-postgres", "backend-sqlite", "with-time"] }
 sea-query-sqlx = { version = "0.9", features = [
-    "sqlx-postgres", "sqlx-sqlite", "with-chrono", "runtime-tokio",
+    "sqlx-postgres", "sqlx-sqlite", "with-time", "runtime-tokio",
 ] }
-sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "postgres", "sqlite", "macros", "migrate", "uuid", "chrono", "sqlx-toml"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "postgres", "sqlite", "macros", "migrate", "uuid", "time", "sqlx-toml"] }
+time = "0.3" # hanya untuk mengirim waktu lewat sea-query, lihat src/core/time.rs
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 uuid = { version = "1.29.3", features = ["serde"] }
+
+[features]
+# Penyimpanan untuk `argus::auth`. Tanpa ini Argon2, OIDC, dan WebAuthn tidak ikut dikompilasi.
+auth = ["argus/auth", "dep:async-trait"]
+
+[dev-dependencies]
+argus = { path = "../argus", features = ["testing"] } # tes kontrak storage, lihat src/contract_tests.rs
+rsa = { version = "0.9", features = ["pem"] }
+sha2 = "0.10"
+totp-rs = { version = "6", default-features = false, features = ["std"] }

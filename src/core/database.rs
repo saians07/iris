@@ -3,8 +3,9 @@ use sea_query::{PostgresQueryBuilder, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::{AssertSqlSafe, FromRow, PgPool, SqlitePool, postgres::PgRow, sqlite::SqliteRow};
 
-use crate::core::helper::map_db_error;
+use crate::core::{helper::map_db_error, time::sqlite_values};
 
+#[derive(Clone)]
 pub(crate) enum Pool {
     Postgres(PgPool),
     SQLite(SqlitePool),
@@ -17,6 +18,7 @@ pub(crate) enum Tx {
 
 macro_rules! impl_sql_func {
     ($E: ident, [$($m:tt)?], |$x:ident| $ex:expr) => {
+        #[allow(dead_code)] // tidak semua metode dipakai oleh Pool dan Tx, terutama tanpa fitur `auth`
         impl $E {
             pub(crate) async fn fetch_optional<S: SqlxBinder, T>(
                 & $($m)? self,
@@ -34,6 +36,7 @@ macro_rules! impl_sql_func {
                     }
                     $E::SQLite($x) => {
                         let (sql, arguments) = query.build_sqlx(SqliteQueryBuilder);
+                        let arguments = sqlite_values(arguments);
                         sqlx::query_as_with::<_, T, _>(AssertSqlSafe(sql), arguments)
                             .fetch_optional($ex)
                             .await
@@ -59,6 +62,7 @@ macro_rules! impl_sql_func {
                     }
                     $E::SQLite($x) => {
                         let (sql, arguments) = query.build_sqlx(SqliteQueryBuilder);
+                        let arguments = sqlite_values(arguments);
                         sqlx::query_as_with::<_, T, _>(AssertSqlSafe(sql), arguments)
                             .fetch_one($ex)
                             .await
@@ -79,6 +83,7 @@ macro_rules! impl_sql_func {
                     }
                     $E::SQLite($x) => {
                         let (sql, args) = query.build_sqlx(SqliteQueryBuilder);
+                        let args = sqlite_values(args);
                         sqlx::query_as_with::<_, T, _>(AssertSqlSafe(sql), args).fetch_all($ex).await
                     }
                 }
@@ -93,6 +98,7 @@ macro_rules! impl_sql_func {
                     }
                     $E::SQLite($x) => {
                         let (sql, args) = query.build_sqlx(SqliteQueryBuilder);
+                        let args = sqlite_values(args);
                         sqlx::query_with(AssertSqlSafe(sql), args).execute($ex).await.map(|r| r.rows_affected())
                     }
                 }

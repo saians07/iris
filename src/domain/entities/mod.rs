@@ -1,1 +1,9 @@
+#[cfg(feature = "auth")]
+pub mod auth_rate_limits;
+#[cfg(feature = "auth")]
+pub mod refresh_tokens;
 pub mod users;
+#[cfg(feature = "auth")]
+pub mod user_identities;
+#[cfg(feature = "auth")]
+pub mod user_mfa_factors;
